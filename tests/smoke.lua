@@ -128,8 +128,32 @@ if phase == 1 then
   check("manager opens", ui.is_open())
   local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
   check("manager renders 3 rows", #lines == 3)
+  local manager_win = vim.api.nvim_get_current_win()
+  local manager_buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_win_set_cursor(manager_win, { 2, 0 })
+  local function press(keys)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "xt", false)
+  end
+  for _, key in ipairs({ "?", "q", "<Esc>" }) do
+    press("?")
+    local help_buf = vim.api.nvim_get_current_buf()
+    local help_text = table.concat(vim.api.nvim_buf_get_lines(help_buf, 0, -1, false), "\n")
+    check("? opens manager help", vim.bo[help_buf].filetype == "waymark-help" and help_text:find("Snapshot picker"))
+    check("help is read-only", not vim.bo[help_buf].modifiable)
+    press(key)
+    check(
+      key .. " returns to the same manager selection",
+      vim.api.nvim_get_current_win() == manager_win
+        and vim.api.nvim_get_current_buf() == manager_buf
+        and vim.api.nvim_win_get_cursor(manager_win)[1] == 2
+    )
+    check("help buffer is cleaned up", not vim.api.nvim_buf_is_valid(help_buf))
+  end
+  press("?")
+  local help_win = vim.api.nvim_get_current_win()
   ui.close()
   check("manager closes", not ui.is_open())
+  check("closing the manager also closes help", not vim.api.nvim_win_is_valid(help_win))
 
   -- Save IDs to verify stability in phase 2 ---------------------------------
   local ids = {}

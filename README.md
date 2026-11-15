@@ -62,6 +62,7 @@ Open with `<leader>zm` or `:lua require("waymark.ui").open()`. The title shows t
 ### Manager options and shortcuts
 
 These keys apply inside the manager and are case-sensitive.
+Press `?` to show the shortcut sheet; press `?`, `q`, or `<Esc>` there to return to the manager.
 
 | Key | Action |
 |---|---|
@@ -76,6 +77,7 @@ These keys apply inside the manager and are case-sensitive.
 | `S` | Select an existing snapshot to overwrite with the current set |
 | `l` | Open the snapshot picker to preview, load, rename (`<C-r>`/`R`), or delete (`<C-d>`/`dd`) snapshots |
 | `q` / `<Esc>` | Close the manager |
+| `?` | Show manager help |
 
 Changes are saved automatically. Reordering and renumbering keep the cursor on the same entry. Deleting the last mark closes the manager; you can reopen it even when the set is empty to load a snapshot.
 

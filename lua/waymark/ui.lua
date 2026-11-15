@@ -11,6 +11,7 @@
 --   l        Select and load (or rename/delete) a snapshot.
 --   J / K    Swap with the next / previous entry.
 --   U        Renumber consecutively from 1, filling gaps.
+--   ?        Show help.
 --   q / Esc  Close.
 
 local store = require("waymark.store")
@@ -22,6 +23,8 @@ local hl_ns = vim.api.nvim_create_namespace("waymark-ui")
 local win = nil
 local buf = nil
 local prev_win = nil
+local help_win = nil
+local help_buf = nil
 
 --==========================================================================
 -- Rendering
@@ -78,6 +81,8 @@ local function win_config(n_items, text_width)
     border = "rounded",
     title = " Waymarks [" .. store.current_symbol() .. "] ",
     title_pos = "center",
+    footer = " ?: help ",
+    footer_pos = "right",
     width = width,
     height = height,
     row = math.floor((screen_lines - height - 2) / 2),
@@ -99,6 +104,58 @@ end
 --==========================================================================
 -- Actions
 --==========================================================================
+
+local function close_help()
+  if help_win and vim.api.nvim_win_is_valid(help_win) then
+    vim.api.nvim_win_close(help_win, true)
+  end
+  help_win = nil
+  if help_buf and vim.api.nvim_buf_is_valid(help_buf) then
+    vim.api.nvim_buf_delete(help_buf, { force = true })
+  end
+  help_buf = nil
+end
+
+local function show_help()
+  close_help()
+  local lines = {
+    " Manager shortcuts (case-sensitive)",
+    "",
+    " j / k      Select next / previous mark",
+    " <CR>       Jump to the selected mark and close",
+    " dd         Delete the selected mark",
+    " C          Clear the current set and close",
+    " R          Edit the selected mark's label",
+    " J / K      Swap with the next / previous mark",
+    " U          Renumber consecutively from 1",
+    " s          Save a named snapshot",
+    " S          Overwrite an existing snapshot",
+    " l          Open the snapshot picker",
+    " ?          Show this help",
+    " q / <Esc>  Close the manager",
+    "",
+    " Snapshot picker: rename with <C-r> / R,",
+    "                  delete with <C-d> / dd.",
+  }
+  local width = 0
+  for _, line in ipairs(lines) do
+    width = math.max(width, vim.fn.strdisplaywidth(line))
+  end
+  help_buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[help_buf].bufhidden = "wipe"
+  vim.bo[help_buf].filetype = "waymark-help"
+  vim.api.nvim_buf_set_lines(help_buf, 0, -1, false, lines)
+  vim.bo[help_buf].modifiable = false
+  local cfg = win_config(#lines, width)
+  cfg.title = " Waymark help "
+  cfg.footer = " ? / q / <Esc>: back "
+  cfg.zindex = 51
+  help_win = vim.api.nvim_open_win(help_buf, true, cfg)
+  vim.wo[help_win].wrap = true
+  for _, key in ipairs({ "?", "q", "<Esc>" }) do
+    vim.keymap.set("n", key, close_help, { buffer = help_buf, nowait = true, desc = "Waymark: close help" })
+  end
+end
 
 local function cursor_index()
   if not (win and vim.api.nvim_win_is_valid(win)) then
@@ -231,6 +288,7 @@ local function jump_current()
 end
 
 function M.close()
+  close_help()
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_close(win, true)
   end
@@ -289,6 +347,7 @@ function M.open()
 
   map("q", M.close, "close")
   map("<Esc>", M.close, "close")
+  map("?", show_help, "show help")
   map("<CR>", jump_current, "jump")
   map("dd", delete_current, "delete")
   map("C", function()
@@ -318,6 +377,7 @@ function M.open()
     callback = function()
       vim.schedule(function()
         if win and not vim.api.nvim_win_is_valid(win) then
+          close_help()
           win = nil
           buf = nil
           prev_win = nil
