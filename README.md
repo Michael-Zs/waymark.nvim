@@ -63,6 +63,8 @@ Each project tracks the last active mark separately for each set. Adding or upda
 
 Press `<leader>zm` or run `:lua require("waymark.ui").open()` to edit the current set as Markdown in a floating buffer. Its title counts marks only. The mark picker (`<leader>zp`) shows a tree; snapshot previews include the notes.
 
+The default tree view shows `├─` and `└─` branches and continues guides through indented notes. Enter Insert mode to edit the current line as Markdown, or press `gm` to see the full source:
+
 ```markdown
 # Authentication
 
@@ -82,7 +84,7 @@ Indent each level by two spaces. In `- @N   label`, keep `@N` intact and edit th
 
 Add headings, paragraphs, quotes, lists, tasks, fenced code blocks and blank lines anywhere, even in an empty set. Standalone `@N` references in prose link to existing marks without cloning them or changing their labels. A mark remains until you remove both its definition and all references. A known `@N` at the start of a line followed by whitespace or end of line counts as a definition; `:w` restores the missing `- `.
 
-Markdown mode uses Neovim's `markdown` filetype and Tree-sitter when available. Plugins such as `render-markdown.nvim` and `markview.nvim` are optional. Without a Markdown parser, folds use indentation.
+Markdown mode uses Neovim's `markdown` filetype and Tree-sitter when available. Plugins such as `render-markdown.nvim` and `markview.nvim` are optional. Tree view uses indentation folds. Set `manager.tree = false` to use regular Markdown rendering and Tree-sitter folds when available. Tree guides require `conceallevel` 2 or 3.
 
 ### Editing the tree
 
@@ -150,9 +152,10 @@ Override global keymaps through the `keys` table in `setup()`. Unspecified keys 
   opts = {
     manager = {
       markdown = true,    -- start in Markdown mode, including snapshot previews
+      tree = true,        -- render mark rows as a tree in the manager
       wrap = true,        -- soft-wrap long notes
       conceallevel = 2,   -- conceal Markdown syntax
-      concealcursor = "", -- show source on the cursor line; "n" keeps it rendered in Normal mode
+      concealcursor = "", -- cursor-line conceal modes when tree view is off
     },
     keys = {
       add = "<leader>x",  -- change the add key

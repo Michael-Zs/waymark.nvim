@@ -46,6 +46,20 @@ local function text()
   return api.nvim_buf_get_lines(0, 0, -1, false)
 end
 
+local function rendered(row, width)
+  vim.cmd("redraw!")
+  -- The first redraw may expose the float grid before screen composition.
+  local pos = api.nvim_win_get_position(0)
+  if vim.fn.screenstring(1, 1) == "╭" then
+    pos = { 0, 0 }
+  end
+  local line = ""
+  for col = 1, width do
+    line = line .. vim.fn.screenstring(pos[1] + row + 1, pos[2] + col + 1)
+  end
+  return line
+end
+
 -- A read-only visit, including a jump, must not compact sparse numbers.
 ui.open()
 eq(text(), { "" })
@@ -85,7 +99,16 @@ press("2GV2j>")
 press("3G>>")
 eq(text()[3], "    " .. before[3])
 api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+eq(rendered(1, 10), "8   mark 8")
+eq(rendered(2, 13), "├─ 5   mark 5")
+eq(rendered(3, 16), "│  └─ 9   mark 9")
+eq(rendered(4, 13), "└─ 2   mark 2")
+press("ggza")
+eq(vim.fn.foldclosedend(1), 4)
+eq(vim.fn.foldtextresult(1), "8   mark 8  … +3")
+press("za")
 press("gm") -- Raw mode always uses indentation folds, even with a Markdown parser.
+eq(rendered(2, 5), "  - @")
 press("ggza")
 eq(vim.fn.foldclosedend(1), 4)
 eq(vim.fn.foldtextresult(1), before[1] .. "  … +3")

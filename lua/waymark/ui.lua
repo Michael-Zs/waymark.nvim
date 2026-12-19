@@ -7,6 +7,7 @@ local tree = require("waymark.tree")
 local M = {}
 
 local hl_ns = vim.api.nvim_create_namespace("waymark-ui")
+local tree_ns = vim.api.nvim_create_namespace("waymark-tree")
 local win = nil
 local buf = nil
 local prev_win = nil
@@ -16,6 +17,7 @@ local history, current, symbol
 local md = require("waymark.markdown")
 local indent = md.indent
 local md_enabled
+local tree_enabled, editing_row, guides
 
 --==========================================================================
 -- Rendering
@@ -46,12 +48,88 @@ local function win_config(width, height)
   }
 end
 
+-- Only definition rows participate in the tree. Prose can reference marks
+-- without introducing branches or consuming a definition's position.
+local function tree_guides(view)
+  local nodes, rows, result = {}, {}, {}
+  for row = 1, #view.lines do
+    local def = view.defs[row]
+    if def then
+      nodes[#nodes + 1] = { depth = math.floor(vim.fn.strdisplaywidth(def.spaces) / indent) }
+      rows[#nodes] = row
+    end
+  end
+  local prefixes = tree.prefixes(nodes)
+  for i, row in ipairs(rows) do
+    local prefix = prefixes[i]
+    result[row] = { prefix = prefix, finish = view.row_refs[row][1].col + 1 }
+    if prefix ~= "" then
+      -- Continue the incoming branch across blank lines and indented notes.
+      local stem = vim.fn.strcharpart(prefix, 0, vim.fn.strchars(prefix) - 3) .. "│  "
+      for j = rows[i - 1] + 1, row - 1 do
+        local line = view.lines[j]
+        local spaces = line:match("^ *")
+        local depth = math.min(nodes[i].depth, math.floor(#spaces / indent))
+        if line == "" then
+          result[j] = { prefix = stem, finish = 0 }
+        elseif depth > 0 then
+          result[j] = { prefix = vim.fn.strcharpart(stem, 0, depth * 3), finish = depth * indent }
+        end
+      end
+    end
+  end
+  return result
+end
+
+local function draw_guide(row, guide)
+  if row == editing_row then
+    return
+  end
+  local opts = { priority = 200 }
+  if guide.finish > 0 then
+    opts.end_col, opts.conceal = guide.finish, ""
+  end
+  if guide.prefix ~= "" then
+    opts.virt_text = { { guide.prefix, "WaymarkTreeGuide" } }
+    opts.virt_text_pos = "inline"
+  end
+  vim.api.nvim_buf_set_extmark(buf, tree_ns, row - 1, 0, opts)
+end
+
+function M.foldexpr()
+  local row = vim.v.lnum
+  if vim.fn.getline(row):match("^%s*$") then
+    return "="
+  end
+  local depth = math.floor(vim.fn.indent(row) / indent)
+  local next_row = vim.fn.nextnonblank(row + 1)
+  if next_row > 0 and vim.fn.indent(next_row) >= (depth + 1) * indent then
+    return ">" .. (depth + 1)
+  end
+  return depth
+end
+
+function M.foldtext()
+  local row = vim.v.foldstart
+  local line = vim.fn.getline(row)
+  local guide = guides[row]
+  if guide then
+    line = guide.prefix .. line:sub(guide.finish + 1)
+  end
+  return line .. "  … +" .. (vim.v.foldend - row)
+end
+
 local function decorate(view)
   local lines, locs = view.lines, view.marks
   if M.is_open() then
     vim.api.nvim_win_set_config(win, { title = title(#locs), title_pos = "center" })
   end
   vim.api.nvim_buf_clear_namespace(buf, hl_ns, 0, -1)
+  vim.api.nvim_buf_clear_namespace(buf, tree_ns, 0, -1)
+  guides = tree_enabled and tree_guides(view) or {}
+  for row, guide in pairs(guides) do
+    draw_guide(row, guide)
+  end
   for i, line in ipairs(lines) do
     local refs = view.row_refs[i]
     local row = i - 1
@@ -263,7 +341,8 @@ local function show_help()
     " - @N   label   Edit the label; keep @N intact.",
     " Add Markdown headings, notes, code blocks and blank lines.",
     " Use inline @N references in paragraphs to jump with <CR>.",
-    " gm         Toggle rendered Markdown / raw text",
+    " gm         Toggle rendered tree / raw Markdown",
+    " Insert     Edit the current line as raw Markdown",
     " dd / p     Delete / paste a mark",
     " yy / p     Clone a mark",
     " >> / <<    Indent / outdent",
@@ -407,16 +486,21 @@ local function apply_markdown(enabled)
     bo.filetype = "waymark"
   end
   md_enabled = enabled
+  tree_enabled = enabled and cfg.tree and cfg.conceallevel >= 2
   bo.textwidth = 0
   bo.formatoptions = bo.formatoptions:gsub("[tcro]", "")
   bo.expandtab = true
   bo.shiftwidth, bo.tabstop, bo.softtabstop = indent, indent, indent
   wo.wrap, wo.linebreak, wo.spell = cfg.wrap, true, false
   wo.conceallevel, wo.concealcursor = enabled and cfg.conceallevel or 0, cfg.concealcursor
-  wo.foldexpr = folds and "v:lua.vim.treesitter.foldexpr()"
-    or "indent(v:lnum+1)>indent(v:lnum) ? '>'.(indent(v:lnum)/shiftwidth()+1) : indent(v:lnum)/shiftwidth()"
+  if tree_enabled then
+    wo.concealcursor = "nvc"
+    folds = false
+  end
+  wo.foldexpr = folds and "v:lua.vim.treesitter.foldexpr()" or "v:lua.require'waymark.ui'.foldexpr()"
   wo.foldmethod = "expr"
   wo.foldlevel, wo.foldenable = 99, true
+  decorate(parse())
 end
 
 function M.open()
@@ -434,6 +518,7 @@ function M.open()
   vim.bo[buf].undofile = false
 
   tree.highlights()
+  tree_enabled, editing_row = false, nil
   refresh(true)
   local cfg = win_config()
   win = vim.api.nvim_open_win(buf, true, cfg)
@@ -445,7 +530,7 @@ function M.open()
   vim.wo[win].relativenumber = false
   vim.wo[win].signcolumn = "no"
   vim.wo[win].foldcolumn = "0"
-  vim.wo[win].foldtext = [[getline(v:foldstart) . '  … +' . (v:foldend - v:foldstart)]]
+  vim.wo[win].foldtext = [[v:lua.require'waymark.ui'.foldtext()]]
   vim.api.nvim_win_set_cursor(win, { 1, 0 })
   vim.api.nvim_create_autocmd("BufWriteCmd", {
     buffer = buf,
@@ -453,10 +538,25 @@ function M.open()
       sync(true)
     end,
   })
+  vim.api.nvim_create_autocmd({ "InsertEnter", "CursorMovedI" }, {
+    buffer = buf,
+    callback = function()
+      local row = vim.api.nvim_win_get_cursor(win)[1]
+      if tree_enabled and row ~= editing_row then
+        editing_row = row
+        decorate(parse())
+      end
+    end,
+  })
   vim.api.nvim_create_autocmd("InsertLeave", {
     buffer = buf,
     callback = function()
+      editing_row = nil
+      local previous = current
       sync()
+      if tree_enabled and current == previous then
+        decorate(current)
+      end
     end,
   })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
@@ -486,7 +586,6 @@ function M.open()
   map("g?", show_help, "show help")
   map("gm", function()
     apply_markdown(not md_enabled)
-    decorate(parse())
   end, "toggle Markdown")
   local function commit_then(action)
     return function()

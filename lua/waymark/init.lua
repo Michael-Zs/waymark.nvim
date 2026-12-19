@@ -22,7 +22,7 @@ local store = require("waymark.store")
 local navigation = require("waymark.navigation")
 
 local M = {}
-local manager_defaults = { markdown = true, wrap = true, conceallevel = 2, concealcursor = "" }
+local manager_defaults = { markdown = true, tree = true, wrap = true, conceallevel = 2, concealcursor = "" }
 M.manager = manager_defaults
 
 M.store = store

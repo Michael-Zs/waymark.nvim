@@ -63,6 +63,8 @@
 
 按 `<leader>zm` 或执行 `:lua require("waymark.ui").open()`，在浮动缓冲区中用 Markdown 编辑当前分组。标题只统计标记。标记搜索 picker（`<leader>zp`）显示树状大纲，快照预览则包含笔记。
 
+默认用 `├─` 和 `└─` 显示树状层级，缩进的笔记旁也会延续引导线。进入插入模式可编辑当前行的 Markdown 原文，按 `gm` 可查看整份原文：
+
 ```markdown
 # 身份验证
 
@@ -82,7 +84,7 @@
 
 可以自由插入标题、段落、引用、列表、任务、围栏代码块和空行，空分组也能单独保存笔记。段落中用独立的 `@N` 引用已有标记，不会克隆标记或改变标签。删除定义及所有引用后，标记才会被移除。行首的已知 `@N` 后跟空白或行尾时也视为定义，`:w` 会补回遗漏的 `- `。
 
-默认使用 Neovim 的 `markdown` 文件类型和可用的 Tree-sitter 解析器。可选装 `render-markdown.nvim` 或 `markview.nvim`。没有 Markdown 解析器时按缩进折叠。
+默认使用 Neovim 的 `markdown` 文件类型和可用的 Tree-sitter 解析器。可选装 `render-markdown.nvim` 或 `markview.nvim`。树状视图按缩进折叠，需要 `conceallevel` 为 2 或 3。设置 `manager.tree = false` 可使用普通 Markdown 渲染，并在可用时使用 Tree-sitter 折叠。
 
 ### 编辑树状大纲
 
@@ -149,10 +151,11 @@ gutter、manager、picker 和 `<leader>zv` 通知只显示当前分组。manager
   lazy = false,
   opts = {
     manager = {
+      tree = true,        -- 在 Manager 中以树状显示标记
       markdown = true,    -- 默认启用 Markdown 渲染，也适用于快照预览
       wrap = true,        -- 长段落软换行
       conceallevel = 2,   -- Markdown 语法隐藏级别
-      concealcursor = "", -- 光标行显示原文；设为 "n" 可在普通模式保持渲染
+      concealcursor = "", -- 关闭树状视图时，指定光标行隐藏语法的模式
     },
     keys = {
       add = "<leader>x",  -- 修改添加键

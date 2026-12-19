@@ -336,4 +336,40 @@ eq(
   end, migrated_snap.marks),
   { { "implicit_two", 2 }, { "dup_two", 3 }, { "five", 5 } }
 )
+-- Notes and inline references do not consume branches or truncate a subtree.
+store.clear()
+for i = 1, 3 do
+  store.set_index(i, file, i, 1, "mark")
+end
+ui.open()
+local outline = { "- @1   root", "  - @2   first", "", "  > see @1", "  - @3   last" }
+edit(outline)
+vim.cmd.write()
+local function guide(row)
+  local ns = api.nvim_get_namespaces()["waymark-tree"]
+  local marks = api.nvim_buf_get_extmarks(0, ns, { row - 1, 0 }, { row - 1, -1 }, { details = true })
+  return marks[1] and marks[1][4].virt_text[1][1]
+end
+eq({ guide(2), guide(3), guide(4), guide(5) }, { "├─ ", "│  ", "│  ", "└─ " })
+press("ggza")
+eq(vim.fn.foldclosedend(1), 5)
+press("za2G")
+local in_insert
+api.nvim_create_autocmd("InsertEnter", {
+  buffer = 0,
+  once = true,
+  callback = function()
+    in_insert = { guide(2) == nil, guide(5) }
+  end,
+})
+press("A<Esc>")
+eq(in_insert, { true, "└─ " })
+eq(guide(2), "├─ ")
+press("q")
+eq(store.markdown(), table.concat(outline, "\n"))
+wm.setup({ manager = { tree = false } })
+ui.open()
+eq(vim.bo.filetype, "markdown")
+eq(guide(2), nil)
+press("q")
 print("MANAGER MARKDOWN: OK")
