@@ -43,6 +43,7 @@ These are Normal-mode mappings unless noted. `<leader>` uses your Neovim leader 
 | `V` then `<leader>1..9` | Set the chosen mark number to the selected line's cursor position, creating it if empty, then leave Visual mode |
 | `<leader>zp` | Search marks with Snacks picker (`<C-d>`/`dd` to delete, `<C-r>`/`R` to rename) |
 | `<leader>zm` | Open the [manager](#manager) for the current set |
+| `\z` | Toggle the read-only [sidebar](#sidebar) for the current set (keeps focus in the current window) |
 | `<leader>zv` | Show only the current file's marks in one notification (number, line:column, label) |
 
 ### Working with numbered marks
@@ -133,6 +134,21 @@ Saving uses `vim.ui.input`; snapshot selection and management use Snacks picker 
 
 See [Storage](#storage) for where automatic saves and snapshots live.
 
+## Sidebar
+
+Press `\z` or run `:lua require("waymark.sidebar").toggle()` to toggle a persistent read-only vertical sidebar showing the current set's Markdown outline and tree guides. Opening it keeps focus in your current code window; press `\z` again to close it.
+
+The sidebar updates automatically when you add, edit, remove, or switch mark sets. Focus the sidebar and use:
+
+| Key | Action |
+|---|---|
+| `<CR>` | Jump the code window to the `@N` under the cursor or the first reference on the line, keeping the sidebar open |
+| `gm` | Toggle rendered Markdown / raw text for the sidebar |
+| `e` | Open the floating [manager](#manager) to edit the outline |
+| `r` | Refresh the sidebar and pull the latest line numbers |
+| `za` / `zc` / `zo` / `zM` / `zR` | Fold / unfold branches |
+| `q` | Close the sidebar |
+
 ## Independent mark sets
 
 Each project has four sets, identified by the symbols **q**, **w**, **e**, and **r**. `<leader>zq`, `<leader>zw`, `<leader>ze`, and `<leader>zr` add the current position to the corresponding set without changing the current set. `<leader>zQ`, `<leader>zW`, `<leader>zE`, and `<leader>zR` switch the current set without adding a mark. `<leader>[q` / `<leader>]q` navigate the `q` set without switching; replace `q` with `w`, `e`, or `r` for the other sets. Each set has its own marks, numbering, labels, and navigation history. Updating, deleting, reordering, and numbered jumps all operate on the selected set.
@@ -157,10 +173,16 @@ Override global keymaps through the `keys` table in `setup()`. Unspecified keys 
       conceallevel = 2,   -- conceal Markdown syntax
       concealcursor = "", -- cursor-line conceal modes when tree view is off
     },
+    sidebar = {
+      position = "right", -- "right" | "left"
+      width = 40,         -- columns or fraction (0..1) of screen width
+      focus = false,      -- keep focus in the current window when opening
+    },
     keys = {
       add = "<leader>x",  -- change the add key
       picker = false,     -- disable the picker key; open it via :lua require("waymark.picker").open()
       manager = "<leader>zm", -- open the manager
+      sidebar = "\\z",    -- toggle the read-only sidebar
       -- prev / next / view work the same way
       open_prefix = false, -- disable <prefix>1..9 file opens
       jump_prefix = false, -- disable Shift+number precise jumps and Visual updates; or use another prefix, e.g. "g"
@@ -226,6 +248,7 @@ waymark.current_symbol()     -- selected symbol for the current project
 waymark.view()               -- notify the current file's marks with their latest positions
 
 require("waymark.ui").open()          -- manager
+require("waymark.sidebar").toggle()   -- read-only sidebar (.open() / .close() / .refresh())
 require("waymark.picker").open()      -- Snacks mark-search picker
 require("waymark.picker").snapshots() -- Snacks snapshot picker (load / rename / delete)
 

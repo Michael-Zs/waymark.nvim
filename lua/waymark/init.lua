@@ -3,7 +3,7 @@
 -- Configure all keymaps through setup():
 --   require("waymark").setup({
 --     keys = { add = "<leader>zz", prev = "[z", next = "]z",
---              picker = "<leader>zp", manager = "<leader>zm", view = "<leader>zv",
+--              picker = "<leader>zp", manager = "<leader>zm", sidebar = "\\z", view = "<leader>zv",
 --              open_prefix = "<leader>", jump_prefix = "<leader>" },
 --   })
 --
@@ -14,31 +14,36 @@
 --   .update_index(n)                 Set number n to the current position, creating it if empty.
 --   .view()                          Notify the current file's marks.
 --   .select_symbol("q")              Select an independent set (q / w / e / r).
---   require("waymark.picker").open()  Search marks.
---   require("waymark.ui").open()      Open the popup manager.
---   require("waymark.store")          Data layer (list/get/remove/rename/move/...).
+--   require("waymark.picker").open()   Search marks.
+--   require("waymark.ui").open()       Open the popup manager.
+--   require("waymark.sidebar").toggle() Toggle the read-only sidebar.
+--   require("waymark.store")           Data layer (list/get/remove/rename/move/...).
 
 local store = require("waymark.store")
 local navigation = require("waymark.navigation")
 
 local M = {}
 local manager_defaults = { markdown = true, tree = true, wrap = true, conceallevel = 2, concealcursor = "" }
+local sidebar_defaults = { position = "right", width = 40, focus = false }
 M.manager = manager_defaults
+M.sidebar = sidebar_defaults
 
 M.store = store
 M.navigation = navigation
 
----@param opts table|nil { keys = {add,prev,next,picker,manager,view,open_prefix,jump_prefix,symbol_q,symbol_w,symbol_e,symbol_r,select_q,select_w,select_e,select_r,prev_q,next_q,...} }
+---@param opts table|nil { manager = table, sidebar = table, keys = {add,prev,next,picker,manager,sidebar,view,open_prefix,jump_prefix,symbol_q,symbol_w,symbol_e,symbol_r,select_q,select_w,select_e,select_r,prev_q,next_q,...} }
 ---Set a key to false to disable it; open_prefix maps <prefix>1..9 to file opens, while jump_prefix maps <prefix>!@#$%^&* to precise jumps.
 function M.setup(opts)
   opts = opts or {}
   M.manager = vim.tbl_extend("force", manager_defaults, opts.manager or {})
+  M.sidebar = vim.tbl_extend("force", sidebar_defaults, opts.sidebar or {})
   local keys = vim.tbl_extend("force", {
     add = "<leader>zz",
     prev = "[z",
     next = "]z",
     picker = "<leader>zp",
     manager = "<leader>zm",
+    sidebar = "\\z",
     view = "<leader>zv",
     open_prefix = "<leader>",
     jump_prefix = "<leader>",
@@ -78,6 +83,9 @@ function M.setup(opts)
   map(keys.manager, function()
     require("waymark.ui").open()
   end, "Waymark manager")
+  map(keys.sidebar, function()
+    require("waymark.sidebar").toggle()
+  end, "Waymark sidebar")
   map(keys.view, M.view, "Waymark current file")
   for _, symbol in ipairs({ "q", "w", "e", "r" }) do
     map(keys["symbol_" .. symbol], function()

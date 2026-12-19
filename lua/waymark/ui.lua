@@ -3,6 +3,8 @@
 local store = require("waymark.store")
 local navigation = require("waymark.navigation")
 local tree = require("waymark.tree")
+local md = require("waymark.markdown")
+local view_util = require("waymark.view")
 
 local M = {}
 
@@ -14,7 +16,6 @@ local prev_win = nil
 local help_win = nil
 local help_buf = nil
 local history, current, symbol
-local md = require("waymark.markdown")
 local indent = md.indent
 local md_enabled
 local tree_enabled, editing_row, guides
@@ -48,161 +49,27 @@ local function win_config(width, height)
   }
 end
 
--- Only definition rows participate in the tree. Prose can reference marks
--- without introducing branches or consuming a definition's position.
-local function tree_guides(view)
-  local nodes, rows, result = {}, {}, {}
-  for row = 1, #view.lines do
-    local def = view.defs[row]
-    if def then
-      nodes[#nodes + 1] = { depth = math.floor(vim.fn.strdisplaywidth(def.spaces) / indent) }
-      rows[#nodes] = row
-    end
-  end
-  local prefixes = tree.prefixes(nodes)
-  for i, row in ipairs(rows) do
-    local prefix = prefixes[i]
-    result[row] = { prefix = prefix, finish = view.row_refs[row][1].col + 1 }
-    if prefix ~= "" then
-      -- Continue the incoming branch across blank lines and indented notes.
-      local stem = vim.fn.strcharpart(prefix, 0, vim.fn.strchars(prefix) - 3) .. "│  "
-      for j = rows[i - 1] + 1, row - 1 do
-        local line = view.lines[j]
-        local spaces = line:match("^ *")
-        local depth = math.min(nodes[i].depth, math.floor(#spaces / indent))
-        if line == "" then
-          result[j] = { prefix = stem, finish = 0 }
-        elseif depth > 0 then
-          result[j] = { prefix = vim.fn.strcharpart(stem, 0, depth * 3), finish = depth * indent }
-        end
-      end
-    end
-  end
-  return result
-end
-
-local function draw_guide(row, guide)
-  if row == editing_row then
-    return
-  end
-  local opts = { priority = 200 }
-  if guide.finish > 0 then
-    opts.end_col, opts.conceal = guide.finish, ""
-  end
-  if guide.prefix ~= "" then
-    opts.virt_text = { { guide.prefix, "WaymarkTreeGuide" } }
-    opts.virt_text_pos = "inline"
-  end
-  vim.api.nvim_buf_set_extmark(buf, tree_ns, row - 1, 0, opts)
-end
-
-function M.foldexpr()
-  local row = vim.v.lnum
-  if vim.fn.getline(row):match("^%s*$") then
-    return "="
-  end
-  local depth = math.floor(vim.fn.indent(row) / indent)
-  local next_row = vim.fn.nextnonblank(row + 1)
-  if next_row > 0 and vim.fn.indent(next_row) >= (depth + 1) * indent then
-    return ">" .. (depth + 1)
-  end
-  return depth
-end
+M.foldexpr = view_util.foldexpr
 
 function M.foldtext()
-  local row = vim.v.foldstart
-  local line = vim.fn.getline(row)
-  local guide = guides[row]
-  if guide then
-    line = guide.prefix .. line:sub(guide.finish + 1)
-  end
-  return line .. "  … +" .. (vim.v.foldend - row)
+  return view_util.foldtext(guides)
 end
 
 local function decorate(view)
-  local lines, locs = view.lines, view.marks
   if M.is_open() then
-    vim.api.nvim_win_set_config(win, { title = title(#locs), title_pos = "center" })
+    vim.api.nvim_win_set_config(win, { title = title(#view.marks), title_pos = "center" })
   end
-  vim.api.nvim_buf_clear_namespace(buf, hl_ns, 0, -1)
-  vim.api.nvim_buf_clear_namespace(buf, tree_ns, 0, -1)
-  guides = tree_enabled and tree_guides(view) or {}
-  for row, guide in pairs(guides) do
-    draw_guide(row, guide)
-  end
-  for i, line in ipairs(lines) do
-    local refs = view.row_refs[i]
-    local row = i - 1
-    if view.invalid[i] then
-      vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, { line_hl_group = "WaymarkInvalidLine" })
-    elseif refs and #refs > 0 then
-      local chunks, seen = {}, {}
-      for _, ref in ipairs(refs) do
-        vim.api.nvim_buf_set_extmark(buf, hl_ns, row, ref.col, { end_col = ref.finish, hl_group = "WaymarkIndex" })
-        local loc = view.sources[ref.index]
-        local key = loc.file .. ":" .. loc.line
-        if not seen[key] then
-          seen[key] = true
-          local missing = not store.file_exists(loc.file)
-          local where = (missing and "[missing] " or "") .. vim.fs.basename(loc.file) .. ":" .. loc.line
-          chunks[#chunks + 1] =
-            { (#chunks == 0 and "  " or ", ") .. where, missing and "WaymarkMissing" or "WaymarkLocation" }
-        end
-      end
-      local def = view.defs[i]
-      if def then
-        vim.api.nvim_buf_set_extmark(
-          buf,
-          hl_ns,
-          row,
-          #line - #def.label,
-          { end_col = #line, hl_group = "WaymarkLabel", priority = 90 }
-        )
-      end
-      vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, { virt_text_pos = "eol", virt_text = chunks })
-    elseif #locs == 0 and #lines == 1 and line == "" then
-      vim.api.nvim_buf_set_extmark(buf, hl_ns, 0, 0, {
-        virt_text = { { "No waymarks — gl: load snapshot, q: close", "Comment" } },
-      })
-    end
-  end
+  guides = view_util.decorate(buf, hl_ns, tree_ns, view, {
+    tree_enabled = tree_enabled,
+    editing_row = editing_row,
+    empty_hint = "No waymarks — gl: load snapshot, q: close",
+  })
 end
 
 -- Pair native undo states with immutable location metadata. In particular, undo
 -- to the opening text resets 'modified', but may still need to restore the store.
 local function undo_tree()
   return vim.api.nvim_buf_call(buf, vim.fn.undotree)
-end
-
--- Resolve definitions first so a forward reference cannot steal a mark's
--- place in the outline or turn its definition into a clone.
-local function scan(lines, sources)
-  local view = { lines = lines, sources = sources, defs = {}, invalid = {}, row_refs = {}, defined = {}, occupied = {} }
-  for row, line in ipairs(lines) do
-    local index, spaces, rest = md.definition(line)
-    local bare = not index
-    if bare then
-      index, spaces, rest = md.definition(line, true)
-    end
-    if sources[index] then
-      local ref = { index = index, col = #spaces + (bare and 0 or 2), finish = #line - #rest }
-      view.defs[row] = { spaces = spaces, bare = bare, label = rest:gsub("^ ? ? ?", "") }
-      view.defined[index] = true
-      view.row_refs[row] = { ref }
-    elseif not bare then
-      view.invalid[row] = true
-      view.occupied[index] = true
-    else
-      if index then
-        view.occupied[index] = true
-      end
-      view.row_refs[row] = md.references(line, sources)
-    end
-    for _, ref in ipairs(view.row_refs[row] or {}) do
-      view.occupied[ref.index] = true
-    end
-  end
-  return view
 end
 
 local function remember(lines, previous)
@@ -212,7 +79,7 @@ local function remember(lines, previous)
   for _, loc in ipairs(marks) do
     sources[loc.index] = loc
   end
-  local view = scan(lines, sources)
+  local view = md.scan(lines, sources)
   view.marks = marks
   current = view
   history[undo_tree().seq_cur] = current
@@ -253,7 +120,7 @@ local function parse()
   if vim.deep_equal(lines, saved.lines) then
     return saved
   end
-  local view = scan(lines, saved.sources)
+  local view = md.scan(lines, saved.sources)
   local used, marks, clones = {}, {}, {}
   local max_depth, free = 0, 1
   for row = 1, #lines do
@@ -423,18 +290,17 @@ local function load_snapshot()
 end
 
 local function jump_current()
-  local cursor = vim.api.nvim_win_get_cursor(win)
-  local refs = current.row_refs[cursor[1]] or {}
-  local selected = refs[1]
-  for _, ref in ipairs(refs) do
-    if cursor[2] >= ref.col and cursor[2] <= ref.finish then
-      selected = ref
-      break
-    end
-  end
+  local selected = md.ref_at_cursor(current, vim.api.nvim_win_get_cursor(win))
   local loc = selected and store.get_index(selected.index)
   if loc then
     M.close()
+    local sidebar = package.loaded["waymark.sidebar"]
+    if sidebar and sidebar.is_sidebar_win and sidebar.is_sidebar_win(vim.api.nvim_get_current_win()) then
+      local dest = sidebar.resolve_target_win()
+      if dest and vim.api.nvim_win_is_valid(dest) then
+        vim.api.nvim_set_current_win(dest)
+      end
+    end
     navigation.jump(loc)
   end
 end
@@ -461,45 +327,8 @@ function M.is_open()
   return win ~= nil and vim.api.nvim_win_is_valid(win)
 end
 
-local function renderer(action)
-  local ok, plugin = pcall(require, "render-markdown")
-  if ok and type(plugin) == "table" and plugin[action] then
-    pcall(plugin[action])
-  end
-end
-
 local function apply_markdown(enabled)
-  local cfg = require("waymark").manager
-  local bo, wo = vim.bo[buf], vim.wo[win]
-  local folds = false
-  if enabled then
-    bo.filetype = "markdown"
-    pcall(vim.treesitter.start, buf, "markdown")
-    local ok, parser = pcall(vim.treesitter.get_parser, buf, "markdown")
-    folds = ok and parser and vim.treesitter.foldexpr
-    if md_enabled == false then
-      renderer("buf_enable")
-    end
-  else
-    renderer("buf_disable")
-    pcall(vim.treesitter.stop, buf)
-    bo.filetype = "waymark"
-  end
-  md_enabled = enabled
-  tree_enabled = enabled and cfg.tree and cfg.conceallevel >= 2
-  bo.textwidth = 0
-  bo.formatoptions = bo.formatoptions:gsub("[tcro]", "")
-  bo.expandtab = true
-  bo.shiftwidth, bo.tabstop, bo.softtabstop = indent, indent, indent
-  wo.wrap, wo.linebreak, wo.spell = cfg.wrap, true, false
-  wo.conceallevel, wo.concealcursor = enabled and cfg.conceallevel or 0, cfg.concealcursor
-  if tree_enabled then
-    wo.concealcursor = "nvc"
-    folds = false
-  end
-  wo.foldexpr = folds and "v:lua.vim.treesitter.foldexpr()" or "v:lua.require'waymark.ui'.foldexpr()"
-  wo.foldmethod = "expr"
-  wo.foldlevel, wo.foldenable = 99, true
+  md_enabled, tree_enabled = view_util.apply_markdown(buf, win, enabled, md_enabled, require("waymark").manager)
   decorate(parse())
 end
 

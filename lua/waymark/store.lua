@@ -410,6 +410,13 @@ function M.rename_snapshot(old_name, new_name)
   return true, new_path
 end
 
+local function emit_changed(symbol)
+  vim.api.nvim_exec_autocmds("User", {
+    pattern = "WaymarkChanged",
+    data = { symbol = symbol or state.symbol },
+  })
+end
+
 ---Ensure the current project is loaded; save the previous project before switching roots.
 function M.ensure_loaded()
   local root = M.project_root()
@@ -420,6 +427,7 @@ function M.ensure_loaded()
     state.root = root
     M.load()
     M.sync_all_buffers()
+    emit_changed()
   end
   return state.root
 end
@@ -633,6 +641,13 @@ function M.set_last_id(id)
   return true
 end
 
+local function finish_mutation()
+  M.save()
+  if state.locations == state.symbols[state.symbol] then
+    emit_changed(state.symbol)
+  end
+end
+
 ---Commit a manager edit in one save. Only a retained ID owns its original extmark;
 ---copies at the same position receive independent marks, even if they copied ext.
 function M.replace_state(list, markdown, from_snapshot)
@@ -678,7 +693,7 @@ function M.replace_state(list, markdown, from_snapshot)
   end
   M.sync_all_buffers()
   refresh_signs()
-  M.save()
+  finish_mutation()
   return true
 end
 
@@ -740,6 +755,9 @@ function M.add_to_symbol(symbol, file, line, col, label)
   if not ok then
     error(loc)
   end
+  if created then
+    emit_changed(symbol)
+  end
   return loc, created
 end
 
@@ -772,7 +790,7 @@ function M.update(id, file, line, col, label)
   edit_markdown(md.update, loc)
   M.attach_extmark(loc, vim.api.nvim_get_current_buf())
   state.last_ids[target_symbol()] = id
-  M.save()
+  finish_mutation()
   return true
 end
 
@@ -800,7 +818,7 @@ function M.set_index(index, file, line, col, label)
   edit_markdown(md.insert, loc, M.get(M.last_id()))
   M.attach_extmark(loc, vim.api.nvim_get_current_buf())
   state.last_ids[target_symbol()] = loc.id
-  M.save()
+  finish_mutation()
   return loc, true
 end
 
@@ -817,7 +835,7 @@ function M.remove(id)
   if state.last_ids[target_symbol()] == id then
     state.last_ids[target_symbol()] = nil
   end
-  M.save()
+  finish_mutation()
   return true
 end
 
@@ -831,7 +849,7 @@ function M.clear()
     state.locations[i] = nil
   end
   state.last_ids[target_symbol()] = nil
-  M.save()
+  finish_mutation()
   return count
 end
 
@@ -844,7 +862,7 @@ function M.rename(id, label)
   end
   loc.label = (label and label ~= "") and label or nil
   edit_markdown(md.update, loc)
-  M.save()
+  finish_mutation()
   return true
 end
 
@@ -904,7 +922,7 @@ function M.move(id, new_index)
     set_markdown(default_markdown(state.locations))
   end
   refresh_signs()
-  M.save()
+  finish_mutation()
   return true
 end
 
@@ -923,7 +941,7 @@ function M.compact()
   if changed then
     remap_state(mapping, known)
     refresh_signs()
-    M.save()
+    finish_mutation()
   end
   return changed
 end
@@ -936,6 +954,7 @@ function M.init()
   state.root = M.project_root()
   M.load()
   M.sync_all_buffers()
+  emit_changed()
 end
 
 function M.shutdown()

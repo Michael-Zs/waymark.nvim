@@ -110,4 +110,47 @@ function M.update(text, loc, remove)
   return table.concat(lines, "\n")
 end
 
+-- Resolve definitions first so a forward reference cannot steal a mark's
+-- place in the outline or turn its definition into a clone.
+function M.scan(lines, sources)
+  local view = { lines = lines, sources = sources, defs = {}, invalid = {}, row_refs = {}, defined = {}, occupied = {} }
+  for row, line in ipairs(lines) do
+    local index, spaces, rest = M.definition(line)
+    local bare = not index
+    if bare then
+      index, spaces, rest = M.definition(line, true)
+    end
+    if sources[index] then
+      local ref = { index = index, col = #spaces + (bare and 0 or 2), finish = #line - #rest }
+      view.defs[row] = { spaces = spaces, bare = bare, label = rest:gsub("^ ? ? ?", "") }
+      view.defined[index] = true
+      view.row_refs[row] = { ref }
+    elseif not bare then
+      view.invalid[row] = true
+      view.occupied[index] = true
+    else
+      if index then
+        view.occupied[index] = true
+      end
+      view.row_refs[row] = M.references(line, sources)
+    end
+    for _, ref in ipairs(view.row_refs[row] or {}) do
+      view.occupied[ref.index] = true
+    end
+  end
+  return view
+end
+
+---Return the @N reference under cursor ({row, col0}), or the first reference on that row.
+function M.ref_at_cursor(view, cursor)
+  local refs = view and view.row_refs[cursor[1]] or {}
+  local selected = refs[1]
+  for _, ref in ipairs(refs) do
+    if cursor[2] >= ref.col and cursor[2] <= ref.finish then
+      return ref
+    end
+  end
+  return selected
+end
+
 return M

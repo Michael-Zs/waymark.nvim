@@ -43,6 +43,7 @@
 | `V` 后按 `<leader>1..9` | 将指定编号设置为所选行的光标位置；该编号为空时直接创建，并退出可视模式 |
 | `<leader>zp` | Snacks picker 搜索位置（`<C-d>`/`dd` 删除，`<C-r>`/`R` 重命名） |
 | `<leader>zm` | 打开当前分组的 [manager](#manager) |
+| `\z` | 开关当前分组的只读 [侧边栏](#侧边栏)（焦点留在原窗口） |
 | `<leader>zv` | 用一条通知显示当前文件的所有位置（编号、行:列、标签） |
 
 ### 使用编号标记
@@ -133,6 +134,21 @@ Manager 高亮组及默认链接：`WaymarkLabel` → `Title`，`WaymarkIndex` �
 
 自动保存与快照的文件位置见[存储位置](#存储位置)。
 
+## 侧边栏
+
+按 `\z` 或执行 `:lua require("waymark.sidebar").toggle()`，开关一个常驻的只读垂直侧边栏，展示当前分组的 Markdown 大纲和树状引导线。打开时焦点保持在当前代码窗口，再按 `\z` 关闭。
+
+添加、修改、删除标记或切换分组时，侧边栏会自动刷新。聚焦侧边栏后可使用以下快捷键：
+
+| 键 | 操作 |
+|---|---|
+| `<CR>` | 在代码窗口跳转到光标所在或本行首个有效 `@N` 的精确位置，并保持侧边栏打开 |
+| `gm` | 切换 Markdown 渲染与原文 |
+| `e` | 打开浮动 [Manager](#manager) 编辑大纲 |
+| `r` | 手动刷新侧边栏并同步最新行号 |
+| `za` / `zc` / `zo` / `zM` / `zR` | 折叠 / 展开分支 |
+| `q` | 关闭侧边栏 |
+
 ## 独立标记分组
 
 每个项目有 **q、w、e、r** 四个分组。`<leader>zq`、`<leader>zw`、`<leader>ze`、`<leader>zr` 会将当前位置添加到对应分组，但不会改变当前分组；`<leader>zQ`、`<leader>zW`、`<leader>zE`、`<leader>zR` 只切换当前分组，不添加标记。`<leader>[q` / `<leader>]q` 只在 `q` 分组中导航，不切换当前分组，将 `q` 换成 `w`、`e`、`r` 即可操作其他组。各组拥有独立的位置、编号、标签和导航记录，更新、删除、排序和数字跳转都作用于当前分组。
@@ -157,10 +173,16 @@ gutter、manager、picker 和 `<leader>zv` 通知只显示当前分组。manager
       conceallevel = 2,   -- Markdown 语法隐藏级别
       concealcursor = "", -- 关闭树状视图时，指定光标行隐藏语法的模式
     },
+    sidebar = {
+      position = "right", -- "right" | "left"
+      width = 40,         -- 列数，或 0~1 小数表示屏幕宽度比例
+      focus = false,      -- 打开时焦点留在原代码窗口
+    },
     keys = {
       add = "<leader>x",  -- 修改添加键
       picker = false,     -- 禁用 picker 键，需要时用 :lua require("waymark.picker").open()
       manager = "<leader>zm", -- 打开 manager
+      sidebar = "\\z",    -- 开关只读侧边栏
       -- prev / next / view 同理
       open_prefix = false, -- 禁用 <prefix>1..9 打开文件
       jump_prefix = false, -- 禁用 Shift+数字精确跳转和可视模式更新；也可换成其他前缀，如 "g"
@@ -226,6 +248,7 @@ waymark.current_symbol()     -- 当前项目选中的分组标识
 waymark.view()               -- 通知显示当前文件的位置列表，使用最新行列
 
 require("waymark.ui").open()          -- manager
+require("waymark.sidebar").toggle()   -- 只读侧边栏（.open() / .close() / .refresh()）
 require("waymark.picker").open()      -- Snacks 标记搜索 picker
 require("waymark.picker").snapshots() -- Snacks 快照管理 picker（加载 / 重命名 / 删除）
 

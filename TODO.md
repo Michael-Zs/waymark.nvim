@@ -5,4 +5,4 @@
 - [x] can save and load waymarks. do this in the manager(so when there's no marks, I should can also open the manager). and use s to save, and pop up to enter name. use l to load, and use picker to select. (so where should the files be saved and loaded? where's the current location to save?)
 - [x] add a comment function
 
-- [ ] use \z to open a side bar, show the markdown, and when I focus and press enter on a mark's line, it goes to the mark place
+- [x] use \z to open a side bar, show the markdown, and when I focus and press enter on a mark's line, it goes to the mark place
