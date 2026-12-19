@@ -3,6 +3,7 @@
 
 local store = require("waymark.store")
 local navigation = require("waymark.navigation")
+local tree = require("waymark.tree")
 
 local M = {}
 local active_picker
@@ -11,11 +12,24 @@ local function same_context(root, symbol)
   return store.project_root() == root and store.current_symbol() == symbol
 end
 
-local function entry(loc)
+local function chunks(loc, prefix)
   local missing = not store.file_exists(loc.file)
   local where = vim.fs.basename(loc.file) .. ":" .. loc.line
   return {
-    text = ("%d. %s%s  %s"):format(loc.index, missing and "[missing] " or "", where, loc.label or ""),
+    { prefix, "WaymarkTreeGuide" },
+    { loc.index .. "   ", "WaymarkIndex" },
+    { (loc.label or ""):gsub("[\r\n]", " "), "WaymarkLabel" },
+    { "  " .. (missing and "[missing] " or "") .. where, missing and "WaymarkMissing" or "WaymarkLocation" },
+  }
+end
+
+local function entry(loc, prefix)
+  local parts = chunks(loc, prefix)
+  return {
+    text = table.concat(vim.tbl_map(function(part)
+      return part[1]
+    end, parts)),
+    parts = parts,
     -- Standard Snacks.picker fields used by preview / resolve.
     -- Store Waymark data outside `loc`, which Snacks reserves for LSP locations.
     file = loc.file,
@@ -73,13 +87,17 @@ function M.open()
   end
 
   local items = {}
+  local prefixes = tree.prefixes(locs)
   for i, loc in ipairs(locs) do
-    items[i] = entry(loc)
+    items[i] = entry(loc, prefixes[i])
   end
 
   active_picker = Snacks.picker({
     title = " Waymarks [" .. store.current_symbol() .. "] ",
     items = items,
+    format = function(item)
+      return item.parts
+    end,
     confirm = confirm,
     actions = {
       waymark_delete = function(picker, item)
@@ -144,26 +162,22 @@ end
 
 local function format_snapshot_preview(locs)
   if #locs == 0 then
-    return " No waymarks in snapshot"
+    return { text = " No waymarks in snapshot" }
   end
-  local cells = {}
-  local w_where = 0
+  local prefixes = tree.prefixes(locs)
+  local lines, marks = {}, {}
   for i, loc in ipairs(locs) do
-    local missing = not store.file_exists(loc.file)
-    local where = vim.fs.basename(loc.file) .. ":" .. loc.line
-    if missing then
-      where = "[missing] " .. where
+    local line = ""
+    for _, part in ipairs(chunks(loc, prefixes[i])) do
+      local col = #line
+      line = line .. part[1]
+      if #line > col then
+        marks[#marks + 1] = { row = i, col = col, end_col = #line, hl_group = part[2] }
+      end
     end
-    local label = loc.label or ""
-    cells[i] = { index = loc.index, where = where, label = label }
-    w_where = math.max(w_where, vim.fn.strdisplaywidth(where))
+    lines[i] = line
   end
-  local w_idx = math.max(#tostring(locs[#locs] and locs[#locs].index or 0), 2)
-  local lines = {}
-  for i, cell in ipairs(cells) do
-    lines[i] = (" %-" .. w_idx .. "d  %-" .. w_where .. "s  %s"):format(cell.index, cell.where, cell.label)
-  end
-  return table.concat(lines, "\n")
+  return { text = table.concat(lines, "\n"), ft = "waymark", extmarks = marks }
 end
 
 local function snapshot_entry(name)
@@ -173,10 +187,7 @@ local function snapshot_entry(name)
     text = ("%s  (%d %s)"):format(name, count, count == 1 and "mark" or "marks"),
     snapshot = name,
     locations = locs,
-    preview = {
-      text = format_snapshot_preview(locs),
-      ft = "waymark",
-    },
+    preview = format_snapshot_preview(locs),
   }
 end
 

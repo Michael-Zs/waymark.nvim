@@ -9,7 +9,13 @@ local uv = vim.uv
 
 local phase = tonumber(uv.os_getenv("WAYMARK_PHASE") or "1")
 local plugin = uv.os_getenv("WAYMARK_PLUGIN") or "."
-local tmp = uv.os_getenv("WAYMARK_TMP") or (plugin .. "/.tmp-smoke")
+local default_tmp = uv.os_getenv("WAYMARK_PHASE") and plugin .. "/.tmp-smoke" or vim.fn.tempname()
+local tmp = uv.os_getenv("WAYMARK_TMP") or default_tmp
+vim.fn.mkdir(tmp, "p")
+tmp = assert(uv.fs_realpath(tmp))
+if not uv.os_getenv("WAYMARK_TMP") then
+  vim.env.XDG_DATA_HOME = tmp .. "/data"
+end
 
 local failures = 0
 local function check(name, cond)
@@ -45,6 +51,7 @@ if phase == 1 then
   wm.setup({})
   local store = wm.store
   local nav = require("waymark.navigation")
+  store.clear()
 
   -- Add: a.py:5 ------------------------------------------------------------
   vim.cmd("edit " .. vim.fn.fnameescape(tmp .. "/a.py"))
@@ -135,10 +142,10 @@ if phase == 1 then
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "xt", false)
   end
   for _, key in ipairs({ "?", "q", "<Esc>" }) do
-    press("?")
+    press("g?")
     local help_buf = vim.api.nvim_get_current_buf()
     local help_text = table.concat(vim.api.nvim_buf_get_lines(help_buf, 0, -1, false), "\n")
-    check("? opens manager help", vim.bo[help_buf].filetype == "waymark-help" and help_text:find("Snapshot picker"))
+    check("g? opens manager help", vim.bo[help_buf].filetype == "waymark-help" and help_text:find("gl"))
     check("help is read-only", not vim.bo[help_buf].modifiable)
     press(key)
     check(
@@ -149,11 +156,14 @@ if phase == 1 then
     )
     check("help buffer is cleaned up", not vim.api.nvim_buf_is_valid(help_buf))
   end
-  press("?")
+  press("g?")
   local help_win = vim.api.nvim_get_current_win()
   ui.close()
   check("manager closes", not ui.is_open())
   check("closing the manager also closes help", not vim.api.nvim_win_is_valid(help_win))
+  ui.open()
+  press("2G>>j>>>>q")
+  check("manager commits nesting", store.list()[3].depth == 2)
 
   -- Save IDs to verify stability in phase 2 ---------------------------------
   local ids = {}
@@ -178,6 +188,7 @@ elseif phase == 2 then
   check("persistence: 3 locations", #locs == 3)
   check("persistence: order [a:9, b:3, a:8]", locs[1].line == 9 and locs[2].file:find("b.py") and locs[3].line == 8)
   check("persistence: labels are preserved", locs[1].label == "RENAMED")
+  check("persistence: nested depths", locs[1].depth == 0 and locs[2].depth == 1 and locs[3].depth == 2)
   check("persistence: updated extmark line numbers (8/9)", locs[3].line == 8 and locs[1].line == 9)
 
   local f = io.open(tmp .. "/ids.txt")
@@ -203,13 +214,10 @@ elseif phase == 2 then
   local ui = require("waymark.ui")
   ui.open()
   local found_missing = false
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    local b = vim.api.nvim_win_get_buf(w)
-    if vim.bo[b].filetype == "waymark" then
-      for _, line in ipairs(vim.api.nvim_buf_get_lines(b, 0, -1, false)) do
-        if line:find("%[missing%]") then
-          found_missing = true
-        end
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+    for _, part in ipairs(mark[4].virt_text or {}) do
+      if part[1]:find("[missing]", 1, true) and part[2] == "WaymarkMissing" then
+        found_missing = true
       end
     end
   end
@@ -233,4 +241,4 @@ elseif phase == 2 then
 end
 
 print(("SMOKE PHASE %d: %s (failures=%d)"):format(phase, failures == 0 and "OK" or "FAILED", failures))
-vim.cmd("qa!")
+vim.cmd(failures == 0 and "qa!" or "cquit")

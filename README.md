@@ -4,7 +4,7 @@ English | [Simplified Chinese](README.zh-CN.md)
 
 A lightweight location list where the basic unit is a **file + exact cursor position** (a single file can hold multiple marks).
 
-Organize marks into four independent sets per project, jump between them, and save named snapshots for later. Marks follow code edits and are restored when you reopen Neovim.
+Organize marks into editable trees in four independent sets per project. Marks follow code edits and are restored when you reopen Neovim. Save named snapshots to revisit an outline later.
 
 ## Install (lazy.nvim / LazyVim)
 
@@ -20,10 +20,10 @@ Organize marks into four independent sets per project, jump between them, and sa
 
 ## Quick start
 
-1. Put the cursor on a useful location and press `<leader>zz` to add a mark.
-2. Use `[z` / `]z` to jump between marks in the current set.
-3. Press `<leader>zm` to open the manager and inspect, reorder, or delete marks.
-4. In the manager, press `s` and enter a name to save a snapshot. Press `l` (load) to select a snapshot to load later.
+1. Press `<leader>zz` at three locations to mark them.
+2. Open the [manager](#manager) with `<leader>zm`. On the second row, press `>>` to make it a child of the first. Press `A` to append to its label, then `<Esc>` to leave Insert mode.
+3. Press `:w` and `<CR>` to save, then `q` to close. Use `[z` / `]z` to visit marks in outline order.
+4. In the manager, use `gs` to save a named snapshot and `gl` to load it later.
 
 The initial set is `q`. Each project remembers its selected set and saves edits automatically; named snapshots let you keep reusable copies of a set.
 
@@ -36,7 +36,7 @@ These are Normal-mode mappings unless noted. `<leader>` uses your Neovim leader 
 | `<leader>zz` | Add current position to the current set using the lowest free number (duplicate positions are skipped) |
 | `<leader>zq` / `<leader>zw` / `<leader>ze` / `<leader>zr` | Add current position to the `q` / `w` / `e` / `r` set without switching |
 | `<leader>zQ` / `<leader>zW` / `<leader>zE` / `<leader>zR` | Switch the current set to `q` / `w` / `e` / `r` without adding a mark |
-| `[z` / `]z` | Previous / next mark in the current set (across files, wraps around) |
+| `[z` / `]z` | Previous / next mark in manager order, wrapping across files |
 | `<leader>[q` / `<leader>]q` | Jump to the previous / next mark in the `q` set without switching (`w` / `e` / `r` work the same way) |
 | `<leader>1..9` | Open the file for mark 1-9, restoring that file's previous cursor position |
 | `<leader>!@#$%^&*(` (Shift+1..9) | Jump precisely to the marked location |
@@ -51,48 +51,71 @@ These are Normal-mode mappings unless noted. `<leader>` uses your Neovim leader 
 - `<leader>5` in Normal mode: open mark 5's file at its last cursor position.
 - `<leader>%` (Shift+5 on a US keyboard): jump to mark 5's exact line and column.
 
-Updating an existing number keeps its ID and refreshes its label from the new line. Visual updates use the cursor endpoint, including multi-line selections. Different numbers may point to the same position.
+Updating an existing number keeps its ID, place in the outline, and depth, and refreshes its label from the new line. Visual updates use the cursor endpoint, even across multiple lines. Different numbers may point to the same position.
 
-Deleting a mark leaves its number free without renumbering the others. The manager and picker show the actual numbers, and previous/next navigation skips empty numbers. `J`/`K` in the manager reorder marks between occupied numbers.
+### Where new marks go
+
+Each project tracks the last active mark separately for each set. Adding or updating a mark, opening its file by number, or jumping to it (including from the manager or picker) makes it active. Adding a duplicate with `<leader>zz` simply makes the existing mark active.
+
+`<leader>zz` inserts a **sibling after the active mark and all its descendants**. With no active mark, it appends at the last row's depth, or at the root of an empty set. It takes the lowest free number without changing existing numbers. Creating a mark in an empty numbered slot with Visual mode follows the same placement rule but uses the requested number.
 
 ## Manager
 
-Open with `<leader>zm` or `:lua require("waymark.ui").open()`. The title shows the current set, such as `Waymarks [q]`. Each row contains the mark's **number**, **filename:line**, and **label**. Missing files are tagged `[missing]`.
+Press `<leader>zm` or run `:lua require("waymark.ui").open()` to edit the current set in a floating buffer. Its title shows the set and mark count. The mark picker (`<leader>zp`) and snapshot previews use the same tree layout.
 
-### Manager options and shortcuts
+```text
+1  entry point                  main.lua:10
+├─ 2  check token               auth.lua:20
+│  └─ 4  verify signature       jwt.lua:88
+└─ 3  refresh token             auth.lua:55
+5  query user                   db.lua:100
+```
 
-These keys apply inside the manager and are case-sensitive.
-Press `?` to show the shortcut sheet; press `?`, `q`, or `<Esc>` there to return to the manager.
+**Row order controls navigation.** In this example, `]z` visits **1 → 2 → 4 → 3 → 5 → 1**, even with branches folded. Jump to 2 and add a new location with `<leader>zz`: it gets number 6 and appears **between 4 and 3**, at the same depth as 2.
+
+Each line contains indentation (three spaces per level), the mark number, and an editable label. Tree guides and `filename:line` are virtual text, so `A` goes straight to the end of the label. Labels may contain spaces, colons, or code, or be empty. Missing files show `[missing]`.
+
+### Editing the tree
 
 | Key | Action |
 |---|---|
-| `j` / `k` | Select the next / previous row |
-| `<CR>` | Jump to the selected mark's exact position and close the manager |
-| `dd` | Delete the selected mark; its number becomes available again |
-| `C` | Clear all marks in the current set across all files and close the manager |
-| `R` | Edit the selected mark's label; an empty label clears it |
-| `J` / `K` | Swap the selected mark with the next / previous entry, preserving numbering gaps |
-| `U` | Renumber the current set consecutively from 1, e.g. **1, 3, 5 → 1, 2, 3** |
-| `s` | Save the current set as a named snapshot (pre-fills the active snapshot name if any) |
-| `S` | Select an existing snapshot to overwrite with the current set |
-| `l` | Open the snapshot picker to preview, load, rename (`<C-r>`/`R`), or delete (`<C-d>`/`dd`) snapshots |
-| `q` / `<Esc>` | Close the manager |
-| `?` | Show manager help |
+| `h` / `j` / `k` / `l`, `w` / `b` | Move as in a normal Vim buffer |
+| `>>` / `<<`, `V` then `>` / `<` | Indent / outdent one row or a selection |
+| `A`, `cw`, `i`, `C` | Edit the label in place; start `C` on the label to replace it |
+| `dd`, `3dd`, `V` then `d` | Cut rows; deleting the last row leaves the manager open |
+| `p` / `P`, `yy` then `p` | Paste below / above, or duplicate a row |
+| `u` / `<C-r>` | Undo / redo edits |
+| `za` / `zc` / `zo` | Toggle / close / open a subtree on its parent row |
+| `zM` / `zR` | Close / open all folds |
+| `:w` | Save, normalize indentation, and show consecutive numbers immediately |
+| `<CR>` | Save edits, jump to the current row's exact position, and close |
+| `q` / `<Esc>` | Save edits and close in Normal mode; `<Esc>` in Insert or Visual mode only exits that mode |
+| `gs` / `gS` / `gl` | Save a named snapshot / overwrite an existing one / browse snapshots |
+| `gC` | Clear the current set across all files |
+| `g?` | Show manager help |
 
-Changes are saved automatically. Reordering and renumbering keep the cursor on the same entry. Deleting the last mark closes the manager; you can reopen it even when the set is empty to load a snapshot.
+To move a branch, select the parent and its descendants with `V`, cut with `d`, then paste with `p` or `P`. **Keep the number with each row**: it identifies the original location while you edit. Moving a row preserves its ID, path, and column. If a number appears twice, the first row keeps the ID and the copy gets a new one.
+
+### Saving and numbering
+
+Numbers stay in the text during editing so native undo and redo work. Leaving Insert mode, closing, jumping, or starting a snapshot action commits pending edits and **renumbers marks from 1 to N in row order**, updating gutter signs. Simply viewing or jumping without editing preserves sparse numbers. Explicit `:w` always renumbers, even without edits, and refreshes the buffer in place.
+
+On save, the first mark becomes a root. Each subsequent mark can be at most one level deeper than the preceding mark, with no fixed limit on total depth. Blank lines are ignored. Malformed lines and unknown numbers are highlighted and skipped; fix them before saving to keep those marks.
+
+Manager highlights (default links): `WaymarkLabel` → `Title`, `WaymarkIndex` → `Special`, `WaymarkTreeGuide` and `WaymarkLocation` → `Comment`, `WaymarkMissing` → `DiagnosticError`, `WaymarkInvalidLine` → `DiagnosticWarn`.
 
 ### Save, load, and manage snapshots
 
-**Save (`s`):** press `s`, enter a name such as `review`, and confirm. If the current set was recently saved to or loaded from a snapshot, its name is pre-filled so pressing `<CR>` updates it in place. The snapshot captures the current set's file paths, latest positions, labels, and numbers. Saving with an existing name overwrites that snapshot. Names cannot contain `/` or `\`.
+**Save (`gs`):** press `gs`, enter a name such as `review`, and confirm. If the current set was recently saved to or loaded from a snapshot, its name is pre-filled so pressing `<CR>` updates it in place. The snapshot captures the current set's file paths, latest positions, labels, numbers, row order, and depth. Saving with an existing name overwrites that snapshot. Names cannot contain `/` or `\`.
 
-**Save to existing (`S`):** press `S` to choose an existing snapshot from the picker and overwrite it with the current set.
+**Save to existing (`gS`):** press `gS` to choose an existing snapshot from the picker and overwrite it with the current set.
 
-**Load and manage (`l`):** press `l` to open the snapshot picker (with a live preview of each snapshot's marks):
+**Load and manage (`gl`):** press `gl` to open the snapshot picker (with a live preview of each snapshot's marks):
 - `<CR>`: load the selected snapshot into the current set (replaces the current set, preserves saved numbers, and leaves other sets intact).
 - `<C-r>` (Insert/Normal) or `R` (Normal): rename the selected snapshot.
 - `<C-d>` (Insert/Normal) or `dd` (Normal): delete the selected snapshot file.
 
-The manager reopens after the prompt or picker finishes, including cancellation. With no saved snapshots, `l` and `S` display a notification.
+The manager reopens after the prompt or picker finishes, including cancellation. With no saved snapshots, `gl` and `gS` display a notification.
 
 Saving uses `vim.ui.input`; snapshot selection and management use Snacks picker (falling back to `vim.ui.select` if Snacks is unavailable). The separate mark-search picker (`<leader>zp`) also uses Snacks.
 
@@ -104,7 +127,7 @@ Each project has four sets, identified by the symbols **q**, **w**, **e**, and *
 
 Only the selected set appears in the gutter, manager, picker, and `<leader>zv` notification. Manager and picker titles include the symbol and refresh when you switch sets. Switching to an empty set shows an empty manager; the mark-search picker closes. Notifications include the relevant symbol, for example `[waymark:w] Waymark 1 added: main.lua:42`.
 
-All four sets and the selected symbol are saved per project and restored on restart. Existing marks migrate automatically into **q**, preserving their IDs, numbers, and labels. Hidden sets continue tracking code edits without displaying gutter signs.
+All four sets and the selected symbol are saved per project and restored on restart. Marks from versions without sets migrate automatically into **q**, preserving their IDs, numbers, and labels. Hidden sets continue tracking code edits without displaying gutter signs.
 
 ## Configuration
 
@@ -139,7 +162,7 @@ Restart Neovim or run `:Lazy reload waymark.nvim` for changes to take effect.
 
 ## Gutter numbers
 
-Marked lines show their Waymark number in Neovim's sign column. The numbers follow edits and update when marks are moved, deleted, reordered (`J`/`K`), or renumbered (`U`). Saved marks reappear when their files are opened.
+Marked lines show their Waymark number in Neovim's sign column. Signs follow code edits and refresh when you move or delete marks or save a reordered outline. Saved marks reappear when their files are opened.
 
 The `WaymarkSign` highlight group defaults to `Special`. Signs use priority 20 and respect your `signcolumn` setting. To show multiple marks or other signs on the same line, use `vim.opt.signcolumn = "auto:3"`. Native signs are limited to two columns, so numbers above 99 display as `++`; the manager and picker show the full number.
 
@@ -150,7 +173,7 @@ Projects are identified by their Git root (`vim.fs.root(0, { ".git" })`), fallin
 | Data | Location | When saved |
 |---|---|---|
 | All four sets and the selected set | `stdpath("data")/waymark/<project-hash>.json` | Automatically after changes and on exit |
-| A named copy of one set | `stdpath("data")/waymark/snapshots/<project-hash>/<name>.json` | When you press `s` in the manager |
+| A named copy of one set | `stdpath("data")/waymark/snapshots/<project-hash>/<name>.json` | When you press `gs` or `gS` in the manager |
 
 To see the base directory on your machine, run:
 
@@ -163,8 +186,8 @@ These paths are currently fixed; there is no storage-directory option. Snapshots
 ## Design
 
 - **Project-local**: root is `vim.fs.root(0, {".git"})` with `cwd` fallback; one JSON file per project
-- **Persistence format**: version 3 with `active_symbol` and `symbols = { q, w, e, r }`; each set contains `{ id, index, file, line, col, label }` entries
-  (absolute file path, 1-based number/line/col, ids are stable and unaffected by reordering; version 1/2 data migrates into `q` with its original numbering)
+- **Persistence format**: project v4 stores `active_symbol` and `symbols = { q, w, e, r }`. Each set and v2 snapshot records `index`, `depth`, `file`, `line`, `col` and `label` in manager order. Paths are absolute; numbers, lines, and columns start at 1. Roots have `depth = 0`. Project entries keep a stable `id` across reordering.
+- **Migration**: project v1–v3 and snapshot v1 entries load as roots with their original numbers. Project v1/v2 marks go into `q`.
 - **Follows code movement**: extmarks track insertions/deletions at runtime, and the latest positions are written back before save/jump
 - **Fault tolerant**: corrupted JSON, missing files, etc. only affect a single location; invalid entries show `[missing]` in the picker/manager and can be deleted
 - **Dependencies**: none required; the picker needs snacks.nvim (bundled with LazyVim), the popup manager uses a native floating window
@@ -188,7 +211,10 @@ require("waymark.picker").open()      -- Snacks mark-search picker
 require("waymark.picker").snapshots() -- Snacks snapshot picker (load / rename / delete)
 
 local store = waymark.store
-store.list()                        -- marks in the selected set, sorted by number
+local locations = store.list()      -- selected set in manager order
+store.last_id()                     -- last active mark ID in this set
+store.replace_locations(locations)  -- replace the set in one batch, refresh signs, and save
+store.compact()                     -- renumber in manager order
 store.get_index(5)                  -- mark 5, or nil if that slot is empty
 store.current_snapshot()            -- last saved/loaded snapshot name for the active set, or nil
 store.save_snapshot("review")       -- returns true, path on success; false, error on failure
@@ -199,4 +225,4 @@ store.rename_snapshot("old", "new") -- renames a snapshot; returns true, path or
 store.delete_snapshot("review")     -- deletes a snapshot; returns true or false, error
 ```
 
-`store.list()` returns a dense array of the selected set's existing marks sorted by `loc.index`; use `store.get_index(n)` to look up a specific number, which may be empty. Store mutations affect only the selected set; `store.save()` saves all sets. Switching sets emits the `User WaymarkSymbolChanged` autocmd with `ev.data.symbol`.
+`store.list()` returns a dense array in manager order. Array position can differ from `loc.index`; use `store.get_index(n)` to look up a specific number, which may be empty. Store mutations affect only the selected set; `store.save()` saves all sets. Switching sets emits the `User WaymarkSymbolChanged` autocmd with `ev.data.symbol`.

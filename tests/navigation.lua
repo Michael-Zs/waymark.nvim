@@ -252,7 +252,7 @@ test("sparse numbers are displayed and confirmed correctly in the real picker", 
   picker = require("waymark.picker").open()
   flush()
   eq(#picker.opts.items, 1)
-  eq(picker.opts.items[1].text:match("^(%d+)%."), "5")
+  eq(picker.opts.items[1].text:match("^(%d+)%s"), "5")
   eq(picker.opts.items[1].waymark.id, loc.id)
   picker.opts.confirm(picker, picker.opts.items[1])
   flush()

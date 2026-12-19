@@ -4,15 +4,7 @@ local store = require("waymark.store")
 
 local M = {}
 
-local last_indices = {} -- Track the previous step independently for each project / set.
-
-local function context(symbol)
-	return store.project_root() .. ":" .. (symbol or store.current_symbol())
-end
-
----Jump to a location. Notify and return false if its file is missing.
----@param loc table
----@return boolean ok
+---Open a file and return its buffer, or nil if missing.
 local function open_file(file)
   if not store.file_exists(file) then
     store.notify("File not found: " .. file, vim.log.levels.WARN)
@@ -45,7 +37,13 @@ end
 ---@param loc table
 ---@return boolean ok
 function M.open_file(loc)
-  return open_file(loc.file) ~= nil
+  if not open_file(loc.file) then
+    return false
+  end
+  if loc.id then
+    store.set_last_id(loc.id)
+  end
+  return true
 end
 
 function M.jump(loc)
@@ -58,7 +56,7 @@ function M.jump(loc)
   local line, col = loc.line, loc.col
   if loc.ext and loc.ext.buf == buf then
     local ok, pos = pcall(vim.api.nvim_buf_get_extmark_by_id, buf, store.ns(), loc.ext.id, {})
-    if ok and type(pos) == "table" and pos[1] then
+    if ok and type(pos) == "table" and pos[1] and pos[1] >= 0 then
       line, col = pos[1] + 1, pos[2] + 1
     end
   end
@@ -70,7 +68,12 @@ function M.jump(loc)
   end
 
   local win = vim.api.nvim_get_current_win()
-  pcall(vim.api.nvim_win_set_cursor, win, { line, math.max(0, col - 1) })
+  if not pcall(vim.api.nvim_win_set_cursor, win, { line, math.max(0, col - 1) }) then
+    return false
+  end
+  if loc.id then
+    store.set_last_id(loc.id)
+  end
   vim.cmd("normal! zv") -- Open folds at the cursor.
 
   -- View restoration may close the target fold again; reopen it only if this jump is still current.
@@ -89,22 +92,24 @@ function M.jump(loc)
   return true
 end
 
-
----Find the cursor's list index: exact file/line/column match, then nearest line in the same file.
----The caller falls back to the previous step's index if no match is found.
-local function current_index()
-  local locs = store.list()
+---Prefer the last visited ID among coincident marks. Resolve its index anew
+---after every reorder, including when stepping from an unrelated buffer.
+local function current_index(locs)
+  local last_id = store.last_id()
   local file = store.buf_path(0)
-  if not file then
-    return nil
-  end
   local row, col0 = unpack(vim.api.nvim_win_get_cursor(0))
   local col = col0 + 1
-  local best, best_dist
+  local exact, best, best_dist, last
   for i, loc in ipairs(locs) do
+    if loc.id == last_id then
+      last = i
+    end
     if loc.file == file then
       if loc.line == row and loc.col == col then
-        return i
+        if loc.id == last_id then
+          return i
+        end
+        exact = exact or i
       end
       local d = math.abs(loc.line - row)
       if not best_dist or d < best_dist then
@@ -112,7 +117,7 @@ local function current_index()
       end
     end
   end
-  return best
+  return exact or best or last
 end
 
 ---Step through the list with wraparound. delta = 1 (next) / -1 (previous).
@@ -121,35 +126,39 @@ local function step(delta, symbol)
   local locs = store.list()
   local n = #locs
   if n == 0 then
-    store.notify("No marks in this set; use <leader>zz to add a position", vim.log.levels.INFO)
-    return
+    store.notify("No marks in this set; use <leader>zz to add a position", vim.log.levels.INFO, symbol)
+    return false
   end
   store.pull_extmarks()
-  local key = context(symbol)
-  local cur = current_index() or last_indices[key] or 0
+  local cur = current_index(locs) or (delta < 0 and 1 or 0)
   local idx = math.floor((cur - 1 + delta) % n) + 1 -- Lua's modulo provides wraparound.
-  last_indices[key] = idx
   local loc = locs[idx]
   if M.jump(loc) then
-    store.notify(("Waymark %d: %s:%d"):format(loc.index, vim.fs.basename(loc.file), loc.line), vim.log.levels.INFO, symbol)
+    store.notify(
+      ("Waymark %d: %s:%d"):format(loc.index, vim.fs.basename(loc.file), loc.line),
+      vim.log.levels.INFO,
+      symbol
+    )
+    return true
   end
+  return false
 end
 
 function M.step(delta, symbol)
   if symbol then
     return store.with_symbol(symbol, function()
-      step(delta, symbol)
+      return step(delta, symbol)
     end)
   end
   return step(delta)
 end
 
 function M.next()
-  M.step(1)
+  return M.step(1)
 end
 
 function M.previous()
-  M.step(-1)
+  return M.step(-1)
 end
 
 ---Jump to number n (1-based, as shown in notifications / manager; gaps are allowed).
@@ -163,12 +172,6 @@ function M.goto_index(n)
   if not loc then
     store.notify(("No Waymark %d (%d marks in this set)"):format(n, #locs), vim.log.levels.WARN)
     return false
-  end
-  for i, entry in ipairs(locs) do
-    if entry.id == loc.id then
-      last_indices[context()] = i -- Step through existing entries, skipping empty slots.
-      break
-    end
   end
   return M.jump(loc)
 end
@@ -184,12 +187,6 @@ function M.open_index(n)
   if not loc then
     store.notify(("No Waymark %d (%d marks in this set)"):format(n, #locs), vim.log.levels.WARN)
     return false
-  end
-  for i, entry in ipairs(locs) do
-    if entry.id == loc.id then
-      last_indices[context()] = i
-      break
-    end
   end
   return M.open_file(loc)
 end

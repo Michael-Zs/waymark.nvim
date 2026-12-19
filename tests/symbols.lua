@@ -149,6 +149,9 @@ test("switching sets refreshes an open manager immediately and deletions stay is
   assert(vim.api.nvim_win_get_config(0).title[1][1]:find("[e]", 1, true))
   assert(vim.api.nvim_get_current_line():find("e only", 1, true))
   press("dd")
+  eq(ui.is_open(), true)
+  eq(vim.api.nvim_get_current_line(), "")
+  press("q")
   eq(ui.is_open(), false)
   eq(#store.list(), 0)
   wm.select_symbol("q")
@@ -235,7 +238,7 @@ test("each project restores its own selected set and clears old signs when switc
   store.ensure_loaded()
 end)
 
-test("manager C clears and persists the current set across files, preserving other sets and signs", function()
+test("manager gC clears and persists the current set across files, preserving other sets and signs", function()
   wm.select_symbol("q")
   local other = tmp .. "/clear.txt"
   vim.fn.writefile({ "first", "second" }, other)
@@ -253,7 +256,7 @@ test("manager C clears and persists the current set across files, preserving oth
     message = text
   end
   local ok, err = pcall(function()
-    press(" zmC")
+    press(" zmgC")
   end)
   vim.notify = notify
   assert(ok, err)
@@ -402,24 +405,26 @@ test("targeted add, select, and navigation keymaps can be customized or disabled
     vim.keymap.del("n", " ]" .. symbol)
     vim.keymap.del("n", " z" .. symbol:upper())
   end
-  wm.setup({ keys = {
-    symbol_q = "gq",
-    symbol_w = false,
-    symbol_e = false,
-    symbol_r = false,
-    select_q = "gQ",
-    select_w = false,
-    select_e = false,
-    select_r = false,
-    prev_q = "g[",
-    prev_w = false,
-    prev_e = false,
-    prev_r = false,
-    next_q = "g]",
-    next_w = false,
-    next_e = false,
-    next_r = false,
-  } })
+  wm.setup({
+    keys = {
+      symbol_q = "gq",
+      symbol_w = false,
+      symbol_e = false,
+      symbol_r = false,
+      select_q = "gQ",
+      select_w = false,
+      select_e = false,
+      select_r = false,
+      prev_q = "g[",
+      prev_w = false,
+      prev_e = false,
+      prev_r = false,
+      next_q = "g]",
+      next_w = false,
+      next_e = false,
+      next_r = false,
+    },
+  })
   for _, symbol in ipairs({ "q", "w", "e", "r" }) do
     eq(vim.fn.maparg(" z" .. symbol, "n"), "")
     eq(vim.fn.maparg(" [" .. symbol, "n"), "")
@@ -445,14 +450,14 @@ test("targeted add, select, and navigation keymaps can be customized or disabled
   eq(vim.api.nvim_win_get_cursor(0), { 8, 0 })
 end)
 
-test("snapshots support default-name save, overwrite existing (S), and picker preview/rename/delete/load", function()
+test("snapshots support default-name save, overwrite existing (gS), and picker preview/rename/delete/load", function()
   local ui = require("waymark.ui")
   wm.select_symbol("q")
   store.clear()
   store.set_index(3, file, 2, 1, "snap mark")
   eq(store.current_snapshot(), nil)
 
-  -- Save via manager `s` and verify default name is remembered on next `s`
+  -- Save via manager `gs` and verify default name is remembered on next `gs`
   local orig_input = vim.ui.input
   local prompts = {}
   vim.ui.input = function(opts, on_confirm)
@@ -460,14 +465,14 @@ test("snapshots support default-name save, overwrite existing (S), and picker pr
     on_confirm(opts.default ~= "" and opts.default or "alpha")
   end
   ui.open()
-  press("s")
+  press("gs")
   eq(prompts[1].default, "")
   eq(store.current_snapshot(), "alpha")
   eq(store.list_snapshots(), { "alpha" })
   eq(ui.is_open(), true)
 
-  -- Second `s` pre-fills "alpha"
-  press("s")
+  -- Second `gs` pre-fills "alpha"
+  press("gs")
   eq(prompts[2].default, "alpha")
   ui.close()
 
@@ -479,10 +484,10 @@ test("snapshots support default-name save, overwrite existing (S), and picker pr
   eq(#beta_locs, 1)
   eq(beta_locs[1].label, "snap mark")
 
-  -- Modify current set and use `S` in manager to overwrite "alpha"
+  -- Modify current set and use `gS` in manager to overwrite "alpha"
   store.rename(store.get_index(3).id, "updated in q")
   ui.open()
-  press("S")
+  press("gS")
   flush()
   local save_picker = require("snacks").picker.get()[1]
   assert(save_picker)
@@ -500,8 +505,8 @@ test("snapshots support default-name save, overwrite existing (S), and picker pr
   eq(store.read_snapshot("alpha")[1].label, "updated in q")
   eq(ui.is_open(), true)
 
-  -- Open snapshot picker via `l` in manager, rename "beta" -> "gamma", delete "gamma", then load "alpha" into w
-  press("l")
+  -- Open snapshot picker via `gl` in manager, rename "beta" -> "gamma", delete "gamma", then load "alpha" into w
+  press("gl")
   flush()
   local load_picker = require("snacks").picker.get()[1]
   assert(load_picker)
@@ -540,7 +545,7 @@ test("snapshots support default-name save, overwrite existing (S), and picker pr
   wm.select_symbol("w")
   store.clear()
   ui.open()
-  press("l")
+  press("gl")
   flush()
   local w_picker = require("snacks").picker.get()[1]
   assert(w_picker)
@@ -553,6 +558,38 @@ test("snapshots support default-name save, overwrite existing (S), and picker pr
   ui.close()
 
   vim.ui.input = orig_input
+end)
+
+test("real picker and snapshot preview show the same tree and labels before paths", function()
+  store.clear()
+  store.set_index(5, file, 2, 1, "parent")
+  store.set_index(2, file, 4, 1, "child")
+  press(" zm2G>>q")
+  assert(store.save_snapshot("outline"))
+  wm.goto_index(1)
+  local picker = require("waymark.picker").open()
+  flush()
+  local item = picker.opts.items[2]
+  assert(item.text:match("^└─ 2%s+child%s+source.txt:4$"), item.text)
+  eq(picker.opts.format(item)[3][2], "WaymarkLabel")
+  picker.opts.confirm(picker, item)
+  flush()
+  eq(store.last_id(), store.get_index(2).id)
+  assert(store.delete_snapshot("alpha"))
+  local snapshots = require("waymark.picker").snapshots()
+  flush()
+  local buf = snapshots.preview.win.buf
+  eq(vim.api.nvim_buf_get_lines(buf, 1, 2, false), { item.text })
+  local found = false
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })) do
+    if mark[2] == 1 and mark[4].hl_group == "WaymarkLabel" then
+      eq(item.text:sub(mark[3] + 1, mark[4].end_col), "child")
+      found = true
+    end
+  end
+  assert(found)
+  snapshots:close()
+  flush()
 end)
 
 local failures = 0

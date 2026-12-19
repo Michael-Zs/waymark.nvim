@@ -3,7 +3,8 @@
 -- Data model (per location):
 --   {
 --     id    = "wm_...",          -- Stable ID, independent of array order and reordering.
---     index = 1-based number,    -- Numbered slot; gaps are allowed. list() returns a dense, sorted array.
+--     index = 1-based number,    -- Numbered slot, independent of outline order.
+--     depth = 0-based number,    -- Nesting level in display order.
 --     file  = "/abs/path",       -- Absolute path, unaffected by cwd changes.
 --     line  = 1-based line
 --     col   = 1-based col        -- Internally 1-based; see navigation for API conversions.
@@ -15,17 +16,18 @@
 --   Runtime extmarks follow code edits; their positions are pulled back before persistence.
 
 local M = {}
-local detach_extmark
 
 local DATA_DIR = vim.fn.stdpath("data") .. "/waymark"
 local ns = vim.api.nvim_create_namespace("waymark")
 local symbols = { "q", "w", "e", "r" }
+local project_history = {} -- Navigation is session-local; jumping does not write to disk.
 
 local state = {
   root = nil, -- Current project root (absolute path).
-  locations = {}, -- Dense location array sorted by index; empty slots are omitted.
+  locations = {}, -- Dense array in manager order.
   symbol = "q",
   symbols = {}, -- All sets keep extmarks; only the selected set displays signs.
+  last_ids = {}, -- Last successful navigation per set, independent of numbering.
   snapshots = {}, -- Last saved / loaded snapshot name per set.
 }
 
@@ -97,10 +99,12 @@ local function valid_index(index)
   return type(index) == "number" and index >= 1 and index < math.huge and index == math.floor(index)
 end
 
-local function sort_locations()
-  table.sort(state.locations, function(a, b)
-    return a.index < b.index
-  end)
+local function normalize_depths(locations)
+  local limit = 0
+  for _, loc in ipairs(locations) do
+    loc.depth = valid_index(loc.depth) and math.min(loc.depth, limit) or 0
+    limit = loc.depth + 1
+  end
 end
 
 ---Shorten the line text for use as a default label.
@@ -129,6 +133,7 @@ local function sanitize(loc)
   return {
     id = (type(loc.id) == "string" and loc.id ~= "") and loc.id or new_id(),
     index = valid_index(loc.index) and loc.index or nil,
+    depth = loc.depth,
     file = vim.fs.normalize(loc.file),
     line = math.floor(line),
     col = math.max(1, math.floor(col or 1)),
@@ -136,30 +141,59 @@ local function sanitize(loc)
   }
 end
 
-local function sanitize_locations(entries)
+local function sanitize_locations(entries, legacy)
   local locations = {}
   local used = {}
+  local ids = {}
   for _, loc in ipairs(type(entries) == "table" and entries or {}) do
     local s = sanitize(loc)
     if s then
+      if legacy then
+        s.depth = 0
+      end
       -- Preserve list numbering for legacy entries without index; move duplicate numbers to free slots.
       s.index = s.index or (#locations + 1)
       while used[s.index] do
         s.index = s.index + 1
       end
       used[s.index] = true
+      while ids[s.id] do
+        s.id = new_id()
+      end
+      ids[s.id] = true
       table.insert(locations, s)
     end
   end
-  table.sort(locations, function(a, b)
-    return a.index < b.index
-  end)
+  if legacy then
+    table.sort(locations, function(a, b)
+      return a.index < b.index
+    end)
+  end
+  normalize_depths(locations)
   return locations
+end
+
+local function serialize(locations)
+  local entries = {}
+  for i, loc in ipairs(locations) do
+    entries[i] = {
+      id = loc.id,
+      index = loc.index,
+      depth = loc.depth,
+      file = loc.file,
+      line = loc.line,
+      col = loc.col,
+      label = loc.label,
+    }
+  end
+  return entries
 end
 
 function M.load()
   state.symbol = "q"
   state.symbols = {}
+  project_history[state.root] = project_history[state.root] or {}
+  state.last_ids = project_history[state.root]
   state.snapshots = {}
   for _, symbol in ipairs(symbols) do
     state.symbols[symbol] = {}
@@ -179,13 +213,13 @@ function M.load()
     if decoded and type(data) == "table" then
       if type(data.symbols) == "table" then
         for _, symbol in ipairs(symbols) do
-          state.symbols[symbol] = sanitize_locations(data.symbols[symbol])
+          state.symbols[symbol] = sanitize_locations(data.symbols[symbol], (tonumber(data.version) or 1) < 4)
         end
         if state.symbols[data.active_symbol] then
           state.symbol = data.active_symbol
         end
       else
-        state.symbols.q = sanitize_locations(data.locations)
+        state.symbols.q = sanitize_locations(data.locations, true)
       end
     elseif not decoded then
       M.notify("Ignored corrupt data file: " .. path, vim.log.levels.WARN)
@@ -204,23 +238,13 @@ end
 function M.save()
   M.pull_extmarks()
   local payload = {
-    version = 3,
+    version = 4,
     root = state.root,
     active_symbol = state.symbol,
     symbols = {},
   }
   for _, symbol in ipairs(symbols) do
-    payload.symbols[symbol] = {}
-    for i, loc in ipairs(state.symbols[symbol] or {}) do
-      payload.symbols[symbol][i] = {
-        id = loc.id,
-        index = loc.index,
-        file = loc.file,
-        line = loc.line,
-        col = loc.col,
-        label = loc.label,
-      }
-    end
+    payload.symbols[symbol] = serialize(state.symbols[symbol] or {})
   end
   local ok, encoded = pcall(vim.json.encode, payload)
   if not ok then
@@ -256,12 +280,7 @@ function M.save_snapshot(name)
     return false, name_err
   end
   M.pull_extmarks()
-  local payload = { version = 1, root = state.root, symbol = state.symbol, locations = {} }
-  for i, loc in ipairs(state.locations) do
-    payload.locations[i] = {
-      index = loc.index, file = loc.file, line = loc.line, col = loc.col, label = loc.label,
-    }
-  end
+  local payload = { version = 2, root = state.root, symbol = state.symbol, locations = serialize(state.locations) }
   local ok, encoded = pcall(vim.json.encode, payload)
   if not ok then
     return false, tostring(encoded)
@@ -311,7 +330,7 @@ function M.read_snapshot(name)
   if not ok or type(data) ~= "table" or type(data.locations) ~= "table" then
     return nil, "Invalid snapshot: " .. clean
   end
-  return sanitize_locations(data.locations)
+  return sanitize_locations(data.locations, (tonumber(data.version) or 1) < 2)
 end
 
 ---Replace the current set with a named snapshot, preserving other sets.
@@ -321,23 +340,8 @@ function M.load_snapshot(name)
   if not locations then
     return false, err
   end
-  M.pull_extmarks()
-  for _, loc in ipairs(state.locations) do
-    detach_extmark(loc)
-  end
-  for _, loc in ipairs(locations) do
-    for _, existing in ipairs(locations) do
-      if existing ~= loc and existing.id == loc.id then
-        loc.id = new_id()
-        break
-      end
-    end
-  end
-  state.symbols[state.symbol] = locations
-  state.locations = locations
+  M.replace_locations(locations, true)
   state.snapshots[state.symbol] = clean
-  M.sync_all_buffers()
-  M.save()
   return true
 end
 
@@ -416,7 +420,7 @@ end
 -- Runtime extmark tracking
 --==========================================================================
 
-detach_extmark = function(loc)
+local function detach_extmark(loc)
   if loc.ext and vim.api.nvim_buf_is_valid(loc.ext.buf) then
     pcall(vim.api.nvim_buf_del_extmark, loc.ext.buf, ns, loc.ext.id)
   end
@@ -426,7 +430,7 @@ end
 local function sign_options(loc)
   local active = false
   for _, current in ipairs(state.symbols[state.symbol] or {}) do
-    if current.id == loc.id then
+    if current == loc then
       active = true
       break
     end
@@ -558,7 +562,7 @@ end
 -- CRUD / ordering
 --==========================================================================
 
----Return a dense array of existing entries sorted by number; use loc.index / get_index() for slots.
+---Return a dense array in manager order; use loc.index / get_index() for slots.
 ---This is a shallow copy; use this module's API for mutations.
 function M.list()
   return vim.list_extend({}, state.locations)
@@ -576,6 +580,78 @@ end
 function M.get(id)
   local i = position_of(id)
   return i and state.locations[i] or nil
+end
+
+-- with_symbol temporarily targets another list without switching visible signs.
+local function target_symbol()
+  for symbol, locations in pairs(state.symbols) do
+    if locations == state.locations then
+      return symbol
+    end
+  end
+  return state.symbol
+end
+
+function M.last_id()
+  local id = state.last_ids[target_symbol()]
+  return id and M.get(id) and id or nil
+end
+
+function M.set_last_id(id)
+  local symbol = target_symbol()
+  if id ~= nil and not M.get(id) then
+    return false
+  end
+  state.last_ids[symbol] = id
+  return true
+end
+
+---Commit a manager edit in one save. Only a retained ID owns its original extmark;
+---copies at the same position receive independent marks, even if they copied ext.
+function M.replace_locations(list, from_snapshot)
+  M.ensure_loaded()
+  local old = {}
+  local sources = {}
+  for _, loc in ipairs(state.locations) do
+    old[loc.id] = loc
+    if not from_snapshot and loc.ext then
+      sources[loc.file] = sources[loc.file] or {}
+      sources[loc.file][loc.line .. ":" .. loc.col] = loc
+    end
+  end
+  local replacements = sanitize_locations(list)
+  M.pull_extmarks()
+  local clones = {}
+  for _, loc in ipairs(replacements) do
+    local prior = old[loc.id]
+    if not from_snapshot and prior and prior.file == loc.file then
+      loc.ext = prior.ext
+      old[loc.id] = nil
+    elseif sources[loc.file] then
+      local source = sources[loc.file][loc.line .. ":" .. loc.col]
+      if source and vim.api.nvim_buf_is_loaded(source.ext.buf) then
+        loc.line, loc.col = source.line, source.col
+        clones[loc] = source.ext.buf
+      end
+    end
+  end
+  for _, loc in pairs(old) do
+    detach_extmark(loc)
+  end
+  for i = #state.locations, 1, -1 do
+    state.locations[i] = nil
+  end
+  vim.list_extend(state.locations, replacements)
+  for loc, buf in pairs(clones) do
+    M.attach_extmark(loc, buf)
+  end
+  if from_snapshot or not M.last_id() then
+    state.last_ids[target_symbol()] = nil
+  end
+  M.sync_all_buffers()
+  refresh_signs()
+  M.save()
+  return true
 end
 
 ---Return the entry's numbered slot, not its array position in list().
@@ -600,14 +676,16 @@ function M.add(file, line, col, label)
   M.pull_buffer(0) -- Synchronize existing positions in the current buffer after code edits.
   for _, loc in ipairs(state.locations) do
     if loc.file == file and loc.line == line and loc.col == col then
+      M.set_last_id(loc.id)
       return loc, false
     end
   end
-  local index = 1
+  local used = {}
   for _, loc in ipairs(state.locations) do
-    if loc.index ~= index then
-      break
-    end
+    used[loc.index] = true
+  end
+  local index = 1
+  while used[index] do
     index = index + 1
   end
   return M.set_index(index, file, line, col, label)
@@ -660,6 +738,7 @@ function M.update(id, file, line, col, label)
   end
   loc.file, loc.line, loc.col, loc.label = file, line, col, label
   M.attach_extmark(loc, vim.api.nvim_get_current_buf())
+  state.last_ids[target_symbol()] = id
   M.save()
   return true
 end
@@ -676,10 +755,17 @@ function M.set_index(index, file, line, col, label)
     M.update(loc.id, file, line, col, label)
     return loc, false
   end
-  loc = { id = new_id(), index = index, file = file, line = line, col = col, label = label }
-  table.insert(state.locations, loc)
-  sort_locations()
+  -- Insert a sibling after the entire active subtree. Without an anchor,
+  -- continue at the depth of the last row.
+  local row = position_of(M.last_id()) or #state.locations
+  local depth = row > 0 and state.locations[row].depth or 0
+  while state.locations[row + 1] and state.locations[row + 1].depth > depth do
+    row = row + 1
+  end
+  loc = { id = new_id(), index = index, depth = depth, file = file, line = line, col = col, label = label }
+  table.insert(state.locations, row + 1, loc)
   M.attach_extmark(loc, vim.api.nvim_get_current_buf())
+  state.last_ids[target_symbol()] = loc.id
   M.save()
   return loc, true
 end
@@ -692,6 +778,10 @@ function M.remove(id)
   end
   detach_extmark(state.locations[i])
   table.remove(state.locations, i)
+  normalize_depths(state.locations)
+  if state.last_ids[target_symbol()] == id then
+    state.last_ids[target_symbol()] = nil
+  end
   M.save()
   return true
 end
@@ -707,6 +797,7 @@ function M.clear()
     detach_extmark(state.locations[i])
     state.locations[i] = nil
   end
+  state.last_ids[target_symbol()] = nil
   M.save()
   return count
 end
@@ -746,9 +837,9 @@ function M.move(id, new_index)
     for j, entry in ipairs(state.locations) do
       entry.index = indices[j]
     end
+    normalize_depths(state.locations)
   else
     loc.index = new_index
-    sort_locations()
   end
   refresh_signs()
   M.save()
