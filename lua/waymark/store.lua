@@ -15,6 +15,8 @@
 --   stdpath("data")/waymark/<sha256(root):16>.json
 --   Runtime extmarks follow code edits; their positions are pulled back before persistence.
 
+local migrate = require("waymark.migrate")
+local md = require("waymark.markdown")
 local M = {}
 
 local DATA_DIR = vim.fn.stdpath("data") .. "/waymark"
@@ -27,6 +29,7 @@ local state = {
   locations = {}, -- Dense array in manager order.
   symbol = "q",
   symbols = {}, -- All sets keep extmarks; only the selected set displays signs.
+  markdowns = {},
   last_ids = {}, -- Last successful navigation per set, independent of numbering.
   snapshots = {}, -- Last saved / loaded snapshot name per set.
 }
@@ -141,17 +144,13 @@ local function sanitize(loc)
   }
 end
 
-local function sanitize_locations(entries, legacy)
+local function sanitize_locations(entries)
   local locations = {}
   local used = {}
   local ids = {}
   for _, loc in ipairs(type(entries) == "table" and entries or {}) do
     local s = sanitize(loc)
     if s then
-      if legacy then
-        s.depth = 0
-      end
-      -- Preserve list numbering for legacy entries without index; move duplicate numbers to free slots.
       s.index = s.index or (#locations + 1)
       while used[s.index] do
         s.index = s.index + 1
@@ -163,11 +162,6 @@ local function sanitize_locations(entries, legacy)
       ids[s.id] = true
       table.insert(locations, s)
     end
-  end
-  if legacy then
-    table.sort(locations, function(a, b)
-      return a.index < b.index
-    end)
   end
   normalize_depths(locations)
   return locations
@@ -189,9 +183,14 @@ local function serialize(locations)
   return entries
 end
 
+local function default_markdown(marks)
+  return table.concat(vim.tbl_map(md.line, marks), "\n")
+end
+
 function M.load()
   state.symbol = "q"
   state.symbols = {}
+  state.markdowns = {}
   project_history[state.root] = project_history[state.root] or {}
   state.last_ids = project_history[state.root]
   state.snapshots = {}
@@ -211,15 +210,11 @@ function M.load()
   if ok and content and content ~= "" then
     local decoded, data = pcall(vim.json.decode, content)
     if decoded and type(data) == "table" then
-      if type(data.symbols) == "table" then
-        for _, symbol in ipairs(symbols) do
-          state.symbols[symbol] = sanitize_locations(data.symbols[symbol], (tonumber(data.version) or 1) < 4)
-        end
-        if state.symbols[data.active_symbol] then
-          state.symbol = data.active_symbol
-        end
-      else
-        state.symbols.q = sanitize_locations(data.locations, true)
+      local project = migrate.migrate_project(data, symbols)
+      state.symbol = project.active_symbol
+      for symbol, doc in pairs(project.symbols) do
+        state.symbols[symbol] = sanitize_locations(doc.marks)
+        state.markdowns[symbol] = doc.markdown
       end
     elseif not decoded then
       M.notify("Ignored corrupt data file: " .. path, vim.log.levels.WARN)
@@ -238,13 +233,13 @@ end
 function M.save()
   M.pull_extmarks()
   local payload = {
-    version = 4,
+    version = migrate.PROJECT_VERSION,
     root = state.root,
     active_symbol = state.symbol,
     symbols = {},
   }
   for _, symbol in ipairs(symbols) do
-    payload.symbols[symbol] = serialize(state.symbols[symbol] or {})
+    payload.symbols[symbol] = { marks = serialize(state.symbols[symbol] or {}), markdown = M.markdown(symbol) }
   end
   local ok, encoded = pcall(vim.json.encode, payload)
   if not ok then
@@ -280,7 +275,13 @@ function M.save_snapshot(name)
     return false, name_err
   end
   M.pull_extmarks()
-  local payload = { version = 2, root = state.root, symbol = state.symbol, locations = serialize(state.locations) }
+  local payload = {
+    version = migrate.SNAPSHOT_VERSION,
+    root = state.root,
+    symbol = state.symbol,
+    marks = serialize(state.locations),
+    markdown = M.markdown(),
+  }
   local ok, encoded = pcall(vim.json.encode, payload)
   if not ok then
     return false, tostring(encoded)
@@ -313,7 +314,7 @@ function M.list_snapshots()
 end
 
 ---Read and sanitize locations from a named snapshot without modifying active sets.
-function M.read_snapshot(name)
+function M.read_snapshot_doc(name)
   M.ensure_loaded()
   local clean = valid_snapshot_name(name)
   if not clean then
@@ -327,20 +328,27 @@ function M.read_snapshot(name)
   local content = f:read("*a")
   f:close()
   local ok, data = pcall(vim.json.decode, content)
-  if not ok or type(data) ~= "table" or type(data.locations) ~= "table" then
+  local doc = ok and migrate.migrate_snapshot(data)
+  if not doc then
     return nil, "Invalid snapshot: " .. clean
   end
-  return sanitize_locations(data.locations, (tonumber(data.version) or 1) < 2)
+  local marks = sanitize_locations(doc.marks)
+  return { marks = marks, markdown = doc.markdown or default_markdown(marks) }
+end
+
+function M.read_snapshot(name)
+  local doc, err = M.read_snapshot_doc(name)
+  return doc and doc.marks, err
 end
 
 ---Replace the current set with a named snapshot, preserving other sets.
 function M.load_snapshot(name)
   local clean = valid_snapshot_name(name)
-  local locations, err = M.read_snapshot(name)
-  if not locations then
+  local doc, err = M.read_snapshot_doc(name)
+  if not doc then
     return false, err
   end
-  M.replace_locations(locations, true)
+  M.replace_state(doc.marks, doc.markdown, true)
   state.snapshots[state.symbol] = clean
   return true
 end
@@ -592,6 +600,25 @@ local function target_symbol()
   return state.symbol
 end
 
+function M.markdown(symbol)
+  symbol = symbol or target_symbol()
+  return state.markdowns[symbol] or default_markdown(state.symbols[symbol] or {})
+end
+
+local function set_markdown(text)
+  if text and #state.locations == 0 and not text:find("%S") then
+    text = ""
+  end
+  state.markdowns[target_symbol()] = text
+end
+
+local function edit_markdown(edit, ...)
+  local text = state.markdowns[target_symbol()]
+  if text then
+    set_markdown(edit(text, ...))
+  end
+end
+
 function M.last_id()
   local id = state.last_ids[target_symbol()]
   return id and M.get(id) and id or nil
@@ -608,7 +635,7 @@ end
 
 ---Commit a manager edit in one save. Only a retained ID owns its original extmark;
 ---copies at the same position receive independent marks, even if they copied ext.
-function M.replace_locations(list, from_snapshot)
+function M.replace_state(list, markdown, from_snapshot)
   M.ensure_loaded()
   local old = {}
   local sources = {}
@@ -642,6 +669,7 @@ function M.replace_locations(list, from_snapshot)
     state.locations[i] = nil
   end
   vim.list_extend(state.locations, replacements)
+  set_markdown(markdown)
   for loc, buf in pairs(clones) do
     M.attach_extmark(loc, buf)
   end
@@ -652,6 +680,10 @@ function M.replace_locations(list, from_snapshot)
   refresh_signs()
   M.save()
   return true
+end
+
+function M.replace_locations(list, from_snapshot)
+  return M.replace_state(list, nil, from_snapshot)
 end
 
 ---Return the entry's numbered slot, not its array position in list().
@@ -737,6 +769,7 @@ function M.update(id, file, line, col, label)
     return false
   end
   loc.file, loc.line, loc.col, loc.label = file, line, col, label
+  edit_markdown(md.update, loc)
   M.attach_extmark(loc, vim.api.nvim_get_current_buf())
   state.last_ids[target_symbol()] = id
   M.save()
@@ -764,6 +797,7 @@ function M.set_index(index, file, line, col, label)
   end
   loc = { id = new_id(), index = index, depth = depth, file = file, line = line, col = col, label = label }
   table.insert(state.locations, row + 1, loc)
+  edit_markdown(md.insert, loc, M.get(M.last_id()))
   M.attach_extmark(loc, vim.api.nvim_get_current_buf())
   state.last_ids[target_symbol()] = loc.id
   M.save()
@@ -777,7 +811,8 @@ function M.remove(id)
     return false
   end
   detach_extmark(state.locations[i])
-  table.remove(state.locations, i)
+  local removed = table.remove(state.locations, i)
+  edit_markdown(md.update, removed, true)
   normalize_depths(state.locations)
   if state.last_ids[target_symbol()] == id then
     state.last_ids[target_symbol()] = nil
@@ -790,9 +825,7 @@ end
 ---@return integer removed
 function M.clear()
   local count = #state.locations
-  if count == 0 then
-    return 0
-  end
+  set_markdown("")
   for i = count, 1, -1 do
     detach_extmark(state.locations[i])
     state.locations[i] = nil
@@ -810,8 +843,24 @@ function M.rename(id, label)
     return false
   end
   loc.label = (label and label ~= "") and label or nil
+  edit_markdown(md.update, loc)
   M.save()
   return true
+end
+
+local function remap_state(mapping, known)
+  local targets = {}
+  for _, target in pairs(mapping) do
+    targets[target] = true
+  end
+  for _, loc in ipairs(state.locations) do
+    if loc.label then
+      loc.label = md.remap(loc.label, mapping)
+    end
+  end
+  edit_markdown(function(text)
+    return md.remap(md.escape_collisions(text, targets, known), mapping)
+  end)
 end
 
 ---Move an ID to a new number; reorder occupied slots when the target is taken, preserving gaps.
@@ -826,6 +875,14 @@ function M.move(id, new_index)
     return false
   end
   local target = M.get_index(new_index)
+  -- A generated outline has no handwritten layout to preserve. Keep it in
+  -- manager order when an occupied slot moves, including after a reload.
+  local generated = target and state.markdowns[target_symbol()] == default_markdown(state.locations)
+  local known = {}
+  for _, entry in ipairs(state.locations) do
+    known[entry.index] = true
+  end
+  local mapping = { [loc.index] = new_index }
   if target then
     local target_pos = position_of(target.id)
     local indices = {}
@@ -835,11 +892,16 @@ function M.move(id, new_index)
     table.remove(state.locations, i)
     table.insert(state.locations, target_pos, loc)
     for j, entry in ipairs(state.locations) do
+      mapping[entry.index] = indices[j]
       entry.index = indices[j]
     end
     normalize_depths(state.locations)
   else
     loc.index = new_index
+  end
+  remap_state(mapping, known)
+  if generated then
+    set_markdown(default_markdown(state.locations))
   end
   refresh_signs()
   M.save()
@@ -849,14 +911,17 @@ end
 ---Renumber consecutively from 1 in the current order, preserving entries and their extmarks.
 ---@return boolean changed
 function M.compact()
-  local changed = false
+  local known, mapping = {}, {}
   for i, loc in ipairs(state.locations) do
+    known[loc.index] = true
     if loc.index ~= i then
+      mapping[loc.index] = i
       loc.index = i
-      changed = true
     end
   end
+  local changed = next(mapping) ~= nil
   if changed then
+    remap_state(mapping, known)
     refresh_signs()
     M.save()
   end

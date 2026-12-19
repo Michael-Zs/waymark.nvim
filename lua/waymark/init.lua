@@ -22,6 +22,8 @@ local store = require("waymark.store")
 local navigation = require("waymark.navigation")
 
 local M = {}
+local manager_defaults = { markdown = true, wrap = true, conceallevel = 2, concealcursor = "" }
+M.manager = manager_defaults
 
 M.store = store
 M.navigation = navigation
@@ -30,6 +32,7 @@ M.navigation = navigation
 ---Set a key to false to disable it; open_prefix maps <prefix>1..9 to file opens, while jump_prefix maps <prefix>!@#$%^&* to precise jumps.
 function M.setup(opts)
   opts = opts or {}
+  M.manager = vim.tbl_extend("force", manager_defaults, opts.manager or {})
   local keys = vim.tbl_extend("force", {
     add = "<leader>zz",
     prev = "[z",

@@ -13,23 +13,13 @@ local prev_win = nil
 local help_win = nil
 local help_buf = nil
 local history, current, symbol
-local indent = 3
+local md = require("waymark.markdown")
+local indent = md.indent
+local md_enabled
 
 --==========================================================================
 -- Rendering
 --==========================================================================
-
-local function location_text(loc)
-  return (store.file_exists(loc.file) and "" or "[missing] ") .. vim.fs.basename(loc.file) .. ":" .. loc.line
-end
-
-local function render(locs)
-  local lines = {}
-  for i, loc in ipairs(locs) do
-    lines[i] = string.rep(" ", indent * (loc.depth or 0)) .. loc.index .. "   " .. (loc.label or ""):gsub("[\r\n]", " ")
-  end
-  return #lines > 0 and lines or { "" }
-end
 
 local function title(count)
   return (" Waymarks [%s] · %d marks "):format(store.current_symbol(), count)
@@ -45,7 +35,7 @@ local function win_config(width, height)
     border = "rounded",
     title = title(#store.list()),
     title_pos = "center",
-    footer = " <CR>: jump  >>/<</dd/p/V/u: edit  za: fold  :w: save  gs/gl: snap  g?: help ",
+    footer = " <CR>: jump  >>/<</dd/p/u: edit  za: fold  gm: md  :w: save  gs/gl: snap  g?: help ",
     footer_pos = "center",
     width = width,
     height = height,
@@ -57,36 +47,42 @@ local function win_config(width, height)
 end
 
 local function decorate(view)
-  local lines, locs = view.lines, view.locs
+  local lines, locs = view.lines, view.marks
   if M.is_open() then
     vim.api.nvim_win_set_config(win, { title = title(#locs), title_pos = "center" })
   end
   vim.api.nvim_buf_clear_namespace(buf, hl_ns, 0, -1)
-  local prefixes = tree.prefixes(locs)
   for i, line in ipairs(lines) do
-    local index = view.rows[i]
-    local loc = locs[index]
+    local refs = view.row_refs[i]
     local row = i - 1
-    if not loc and line:find("%S") then
+    if view.invalid[i] then
       vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, { line_hl_group = "WaymarkInvalidLine" })
-    elseif loc then
-      local spaces, number = line:match("^(%s*)(%d+)")
-      local col = #spaces
-      if prefixes[index] ~= "" then
-        vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, {
-          virt_text = { { prefixes[index], "WaymarkTreeGuide" } },
-          virt_text_pos = "overlay",
-        })
+    elseif refs and #refs > 0 then
+      local chunks, seen = {}, {}
+      for _, ref in ipairs(refs) do
+        vim.api.nvim_buf_set_extmark(buf, hl_ns, row, ref.col, { end_col = ref.finish, hl_group = "WaymarkIndex" })
+        local loc = view.sources[ref.index]
+        local key = loc.file .. ":" .. loc.line
+        if not seen[key] then
+          seen[key] = true
+          local missing = not store.file_exists(loc.file)
+          local where = (missing and "[missing] " or "") .. vim.fs.basename(loc.file) .. ":" .. loc.line
+          chunks[#chunks + 1] =
+            { (#chunks == 0 and "  " or ", ") .. where, missing and "WaymarkMissing" or "WaymarkLocation" }
+        end
       end
-      vim.api.nvim_buf_set_extmark(buf, hl_ns, row, col, { end_col = col + #number, hl_group = "WaymarkIndex" })
-      local where = location_text(loc)
-      vim.api.nvim_buf_set_extmark(buf, hl_ns, row, col + #number, {
-        end_col = #line,
-        hl_group = "WaymarkLabel",
-        virt_text_pos = "eol",
-        virt_text = { { "  " .. where, where:match("^%[missing%]") and "WaymarkMissing" or "WaymarkLocation" } },
-      })
-    elseif #lines == 1 and line == "" then
+      local def = view.defs[i]
+      if def then
+        vim.api.nvim_buf_set_extmark(
+          buf,
+          hl_ns,
+          row,
+          #line - #def.label,
+          { end_col = #line, hl_group = "WaymarkLabel", priority = 90 }
+        )
+      end
+      vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, { virt_text_pos = "eol", virt_text = chunks })
+    elseif #locs == 0 and #lines == 1 and line == "" then
       vim.api.nvim_buf_set_extmark(buf, hl_ns, 0, 0, {
         virt_text = { { "No waymarks — gl: load snapshot, q: close", "Comment" } },
       })
@@ -100,22 +96,46 @@ local function undo_tree()
   return vim.api.nvim_buf_call(buf, vim.fn.undotree)
 end
 
-local function remember(view)
-  view.locs = vim.deepcopy(store.list())
-  -- Keep the original numbers available for cut/paste across InsertLeave.
-  local sources = vim.tbl_extend("force", {}, view.sources or {})
-  local seen = {}
-  for row, line in ipairs(view.lines) do
-    local loc = view.locs[view.rows[row]]
-    if loc then
-      local number = line:match("^%s*(%d+)")
-      if not seen[number] then
-        sources[number], seen[number] = {}, true
+-- Resolve definitions first so a forward reference cannot steal a mark's
+-- place in the outline or turn its definition into a clone.
+local function scan(lines, sources)
+  local view = { lines = lines, sources = sources, defs = {}, invalid = {}, row_refs = {}, defined = {}, occupied = {} }
+  for row, line in ipairs(lines) do
+    local index, spaces, rest = md.definition(line)
+    local bare = not index
+    if bare then
+      index, spaces, rest = md.definition(line, true)
+    end
+    if sources[index] then
+      local ref = { index = index, col = #spaces + (bare and 0 or 2), finish = #line - #rest }
+      view.defs[row] = { spaces = spaces, bare = bare, label = rest:gsub("^ ? ? ?", "") }
+      view.defined[index] = true
+      view.row_refs[row] = { ref }
+    elseif not bare then
+      view.invalid[row] = true
+      view.occupied[index] = true
+    else
+      if index then
+        view.occupied[index] = true
       end
-      table.insert(sources[number], loc)
+      view.row_refs[row] = md.references(line, sources)
+    end
+    for _, ref in ipairs(view.row_refs[row] or {}) do
+      view.occupied[ref.index] = true
     end
   end
-  view.sources = sources
+  return view
+end
+
+local function remember(lines, previous)
+  local marks = vim.deepcopy(store.list())
+  -- Retain cut sources across InsertLeave until the next explicit write.
+  local sources = vim.tbl_extend("force", {}, previous or {})
+  for _, loc in ipairs(marks) do
+    sources[loc.index] = loc
+  end
+  local view = scan(lines, sources)
+  view.marks = marks
   current = view
   history[undo_tree().seq_cur] = current
   history.initial = history.initial or current
@@ -124,7 +144,7 @@ local function remember(view)
 end
 
 local function refresh(reset)
-  local lines = render(store.list())
+  local lines = vim.split(store.markdown(), "\n", { plain = true })
   if reset then
     history, symbol = {}, store.current_symbol()
     local levels = vim.bo[buf].undolevels
@@ -132,13 +152,11 @@ local function refresh(reset)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].undolevels = levels
   elseif not vim.deep_equal(lines, current.lines) then
+    -- Close the user's undo block before applying :w's generated edits.
+    vim.bo[buf].undolevels = vim.bo[buf].undolevels
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   end
-  local rows = {}
-  for i = 1, #store.list() do
-    rows[i] = i
-  end
-  remember({ lines = lines, rows = rows })
+  remember(lines)
 end
 
 local function parse()
@@ -157,36 +175,64 @@ local function parse()
   if vim.deep_equal(lines, saved.lines) then
     return saved
   end
-  local used, locs, rows = {}, {}, {}
-  local max_depth = 0
-  for i, line in ipairs(lines) do
-    local spaces, number, rest = line:match("^(%s*)(%d+)(.*)$")
-    local candidates = saved.sources[number]
-    if candidates and (rest == "" or rest:match("^%s")) then
-      used[number] = (used[number] or 0) + 1
-      local source = candidates[used[number]]
-      local loc = vim.deepcopy(source or candidates[1])
-      if not source then
-        loc.id, loc.ext = nil, nil
+  local view = scan(lines, saved.sources)
+  local used, marks, clones = {}, {}, {}
+  local max_depth, free = 0, 1
+  for row = 1, #lines do
+    local def = view.defs[row]
+    for _, ref in ipairs(view.row_refs[row] or {}) do
+      local index = ref.index
+      if def or (not view.defined[index] and not used[index]) then
+        local loc = vim.deepcopy(saved.sources[index])
+        if used[index] then
+          while view.occupied[free] do
+            free = free + 1
+          end
+          loc.id, loc.ext, loc.index = nil, nil, free
+          clones[row], free = free, free + 1
+        end
+        if def then
+          loc.label = def.label ~= "" and def.label or nil
+          loc.depth = math.min(max_depth, math.floor(vim.fn.strdisplaywidth(def.spaces) / indent))
+        end
+        max_depth = loc.depth + 1
+        used[index] = true
+        marks[#marks + 1] = loc
       end
-      -- Strip only the separator, not whitespace that belongs to the label.
-      loc.label = rest:gsub("^ ? ? ?", "")
-      loc.depth = math.min(max_depth, math.floor(vim.fn.strdisplaywidth(spaces) / indent))
-      max_depth = loc.depth + 1
-      loc.index = #locs + 1
-      locs[loc.index], rows[i] = loc, loc.index
     end
   end
-  return { lines = lines, locs = locs, rows = rows, sources = saved.sources }
+  view.marks, view.clones = marks, clones
+  return view
 end
 
 local function sync(write)
   local view = parse()
   if view ~= current then
-    store.replace_locations(vim.deepcopy(view.locs))
-    remember(view)
+    local lines = vim.list_extend({}, view.lines)
+    if view.clones and next(view.clones) then
+      for row, index in pairs(view.clones) do
+        local ref = view.row_refs[row][1]
+        lines[row] = lines[row]:sub(1, ref.col) .. "@" .. index .. lines[row]:sub(ref.finish + 1)
+      end
+      vim.api.nvim_buf_call(buf, function()
+        pcall(vim.cmd.undojoin) -- A native undo may have just restored an uncommitted copy.
+      end)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    end
+    store.replace_state(view.marks, table.concat(lines, "\n"))
+    remember(lines, view.sources)
   end
   if write then
+    local normalized
+    for row, def in pairs(current.defs) do
+      if def.bare then
+        normalized = normalized or vim.list_extend({}, current.lines)
+        normalized[row] = def.spaces .. "- " .. normalized[row]:sub(#def.spaces + 1)
+      end
+    end
+    if normalized then
+      store.replace_state(current.marks, table.concat(normalized, "\n"))
+    end
     store.compact()
     refresh()
   end
@@ -212,9 +258,12 @@ local function show_help()
   local lines = {
     " Manager shortcuts (case-sensitive)",
     "",
-    " j / k      Select next / previous mark",
-    " <CR>       Jump to the selected mark and close",
-    " Edit labels after the number; keep the number intact.",
+    " j / k      Move down / up",
+    " <CR>       Jump to the @N under the cursor or first on line",
+    " - @N   label   Edit the label; keep @N intact.",
+    " Add Markdown headings, notes, code blocks and blank lines.",
+    " Use inline @N references in paragraphs to jump with <CR>.",
+    " gm         Toggle rendered Markdown / raw text",
     " dd / p     Delete / paste a mark",
     " yy / p     Clone a mark",
     " >> / <<    Indent / outdent",
@@ -249,13 +298,6 @@ local function show_help()
   for _, key in ipairs({ "?", "q", "<Esc>" }) do
     vim.keymap.set("n", key, close_help, { buffer = help_buf, nowait = true, desc = "Waymark: close help" })
   end
-end
-
-local function cursor_index()
-  if not (win and vim.api.nvim_win_is_valid(win)) then
-    return nil
-  end
-  return vim.api.nvim_win_get_cursor(win)[1]
 end
 
 local function save_snapshot()
@@ -302,10 +344,18 @@ local function load_snapshot()
 end
 
 local function jump_current()
-  local idx = cursor_index()
-  local loc = idx and store.list()[current.rows[idx]]
-  M.close()
+  local cursor = vim.api.nvim_win_get_cursor(win)
+  local refs = current.row_refs[cursor[1]] or {}
+  local selected = refs[1]
+  for _, ref in ipairs(refs) do
+    if cursor[2] >= ref.col and cursor[2] <= ref.finish then
+      selected = ref
+      break
+    end
+  end
+  local loc = selected and store.get_index(selected.index)
   if loc then
+    M.close()
     navigation.jump(loc)
   end
 end
@@ -332,6 +382,43 @@ function M.is_open()
   return win ~= nil and vim.api.nvim_win_is_valid(win)
 end
 
+local function renderer(action)
+  local ok, plugin = pcall(require, "render-markdown")
+  if ok and type(plugin) == "table" and plugin[action] then
+    pcall(plugin[action])
+  end
+end
+
+local function apply_markdown(enabled)
+  local cfg = require("waymark").manager
+  local bo, wo = vim.bo[buf], vim.wo[win]
+  local folds = false
+  if enabled then
+    bo.filetype = "markdown"
+    pcall(vim.treesitter.start, buf, "markdown")
+    local ok, parser = pcall(vim.treesitter.get_parser, buf, "markdown")
+    folds = ok and parser and vim.treesitter.foldexpr
+    if md_enabled == false then
+      renderer("buf_enable")
+    end
+  else
+    renderer("buf_disable")
+    pcall(vim.treesitter.stop, buf)
+    bo.filetype = "waymark"
+  end
+  md_enabled = enabled
+  bo.textwidth = 0
+  bo.formatoptions = bo.formatoptions:gsub("[tcro]", "")
+  bo.expandtab = true
+  bo.shiftwidth, bo.tabstop, bo.softtabstop = indent, indent, indent
+  wo.wrap, wo.linebreak, wo.spell = cfg.wrap, true, false
+  wo.conceallevel, wo.concealcursor = enabled and cfg.conceallevel or 0, cfg.concealcursor
+  wo.foldexpr = folds and "v:lua.vim.treesitter.foldexpr()"
+    or "indent(v:lnum+1)>indent(v:lnum) ? '>'.(indent(v:lnum)/shiftwidth()+1) : indent(v:lnum)/shiftwidth()"
+  wo.foldmethod = "expr"
+  wo.foldlevel, wo.foldenable = 99, true
+end
+
 function M.open()
   store.ensure_loaded()
   store.pull_extmarks()
@@ -344,11 +431,6 @@ function M.open()
   vim.bo[buf].swapfile = false
   vim.bo[buf].bufhidden = "wipe"
   vim.api.nvim_buf_set_name(buf, "waymark://manager/" .. buf)
-  vim.bo[buf].filetype = "waymark"
-  vim.bo[buf].expandtab = true
-  vim.bo[buf].shiftwidth = indent
-  vim.bo[buf].tabstop = indent
-  vim.bo[buf].softtabstop = indent
   vim.bo[buf].undofile = false
 
   tree.highlights()
@@ -357,17 +439,13 @@ function M.open()
   win = vim.api.nvim_open_win(buf, true, cfg)
   vim.cmd.stopinsert()
   vim.wo[win].cursorline = true
-  vim.wo[win].wrap = false
+  md_enabled = nil
+  apply_markdown(require("waymark").manager.markdown)
   vim.wo[win].number = false
   vim.wo[win].relativenumber = false
   vim.wo[win].signcolumn = "no"
   vim.wo[win].foldcolumn = "0"
-  vim.wo[win].foldlevel = 99
-  vim.wo[win].foldenable = true
   vim.wo[win].foldtext = [[getline(v:foldstart) . '  … +' . (v:foldend - v:foldstart)]]
-  vim.wo[win].foldexpr =
-    "indent(v:lnum+1)>indent(v:lnum) ? '>'.(indent(v:lnum)/shiftwidth()+1) : indent(v:lnum)/shiftwidth()"
-  vim.wo[win].foldmethod = "expr"
   vim.api.nvim_win_set_cursor(win, { 1, 0 })
   vim.api.nvim_create_autocmd("BufWriteCmd", {
     buffer = buf,
@@ -406,6 +484,10 @@ function M.open()
   map("q", M.close, "close")
   map("<Esc>", M.close, "close")
   map("g?", show_help, "show help")
+  map("gm", function()
+    apply_markdown(not md_enabled)
+    decorate(parse())
+  end, "toggle Markdown")
   local function commit_then(action)
     return function()
       sync()

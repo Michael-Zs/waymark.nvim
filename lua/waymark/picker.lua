@@ -4,6 +4,7 @@
 local store = require("waymark.store")
 local navigation = require("waymark.navigation")
 local tree = require("waymark.tree")
+local md = require("waymark.markdown")
 
 local M = {}
 local active_picker
@@ -160,34 +161,41 @@ function M.open()
   return active_picker
 end
 
-local function format_snapshot_preview(locs)
-  if #locs == 0 then
-    return { text = " No waymarks in snapshot" }
+local function format_snapshot_preview(doc)
+  local ft = require("waymark").manager.markdown and "markdown" or "waymark"
+  if #doc.marks == 0 and vim.trim(doc.markdown) == "" then
+    return { text = " No waymarks in snapshot", ft = ft }
   end
-  local prefixes = tree.prefixes(locs)
-  local lines, marks = {}, {}
-  for i, loc in ipairs(locs) do
-    local line = ""
-    for _, part in ipairs(chunks(loc, prefixes[i])) do
-      local col = #line
-      line = line .. part[1]
-      if #line > col then
+  local sources, marks = {}, {}
+  for _, loc in ipairs(doc.marks) do
+    sources[loc.index] = loc
+  end
+  local lines = vim.split(doc.markdown, "\n", { plain = true })
+  for i, line in ipairs(lines) do
+    local seen = {}
+    for _, ref in ipairs(md.references(line, sources)) do
+      marks[#marks + 1] = { row = i, col = ref.col, end_col = ref.finish, hl_group = "WaymarkIndex" }
+      if not seen[ref.index] then
+        seen[ref.index] = true
+        local part = chunks(sources[ref.index], "")[4]
+        local col = #line
+        line = line .. part[1]
         marks[#marks + 1] = { row = i, col = col, end_col = #line, hl_group = part[2] }
       end
     end
     lines[i] = line
   end
-  return { text = table.concat(lines, "\n"), ft = "waymark", extmarks = marks }
+  return { text = table.concat(lines, "\n"), ft = ft, extmarks = marks }
 end
 
 local function snapshot_entry(name)
-  local locs = store.read_snapshot(name) or {}
-  local count = #locs
+  local doc = store.read_snapshot_doc(name) or { marks = {}, markdown = "" }
+  local count = #doc.marks
   return {
     text = ("%s  (%d %s)"):format(name, count, count == 1 and "mark" or "marks"),
     snapshot = name,
-    locations = locs,
-    preview = format_snapshot_preview(locs),
+    locations = doc.marks,
+    preview = format_snapshot_preview(doc),
   }
 end
 

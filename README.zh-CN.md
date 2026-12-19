@@ -61,19 +61,28 @@
 
 ## Manager
 
-按 `<leader>zm` 或执行 `:lua require("waymark.ui").open()`，在浮动缓冲区中编辑当前分组。标题显示分组和标记数量。标记搜索 picker（`<leader>zp`）和快照预览也采用相同的树状布局。
+按 `<leader>zm` 或执行 `:lua require("waymark.ui").open()`，在浮动缓冲区中用 Markdown 编辑当前分组。标题只统计标记。标记搜索 picker（`<leader>zp`）显示树状大纲，快照预览则包含笔记。
 
-```text
-1  entry point                  main.lua:10
-├─ 2  check token               auth.lua:20
-│  └─ 4  verify signature       jwt.lua:88
-└─ 3  refresh token             auth.lua:55
-5  query user                   db.lua:100
+```markdown
+# 身份验证
+
+- @1   入口
+  - @2   检查 **token**
+    - @4   验证签名
+  - @3   刷新 token
+- @5   查询用户
+
+修改过期时间检查前，先对照 @2 和 @3。
+- [ ] 测试过期 token
 ```
 
 **跳转顺序由行序决定。** 上例中，`]z` 按 **1 → 2 → 4 → 3 → 5 → 1** 循环跳转，折叠分支也不影响顺序。跳到 2 后，在新位置按 `<leader>zz`，新标记的编号为 6，插在 **4 和 3 之间**，与 2 同级。
 
-每行文本由缩进（每级三个空格）、编号和可编辑的标签组成。树状连线和行尾的 `文件名:行号` 都是虚拟文本，所以按 `A` 会直接到达标签末尾。标签可以包含空格、冒号、代码，也可以留空。文件不存在时显示 `[missing]`。
+每级缩进两个空格。标记行格式为 `- @N   标签`，编辑时请保留 `@N`。标签可以使用 Markdown，也可以留空。行尾的 `文件名:行号` 是虚拟文本，所以按 `A` 会直接到达标签末尾。文件不存在时显示 `[missing]`。
+
+可以自由插入标题、段落、引用、列表、任务、围栏代码块和空行，空分组也能单独保存笔记。段落中用独立的 `@N` 引用已有标记，不会克隆标记或改变标签。删除定义及所有引用后，标记才会被移除。行首的已知 `@N` 后跟空白或行尾时也视为定义，`:w` 会补回遗漏的 `- `。
+
+默认使用 Neovim 的 `markdown` 文件类型和可用的 Tree-sitter 解析器。可选装 `render-markdown.nvim` 或 `markview.nvim`。没有 Markdown 解析器时按缩进折叠。
 
 ### 编辑树状大纲
 
@@ -85,32 +94,33 @@
 | `dd`、`3dd`、`V` 后按 `d` | 剪切一行或多行；删除最后一行后 Manager 仍保持打开 |
 | `p` / `P`、`yy` 后按 `p` | 在下方 / 上方粘贴，或复制一行 |
 | `u` / `<C-r>` | 撤销 / 重做 |
-| `za` / `zc` / `zo` | 在父节点行切换 / 折叠 / 展开子树 |
+| `za` / `zc` / `zo` | 切换折叠 / 折叠 / 展开 |
 | `zM` / `zR` | 折叠 / 展开全部子树 |
-| `:w` | 保存、规范缩进并立即显示连续编号 |
-| `<CR>` | 保存修改，跳到当前行标记的精确位置并关闭 |
+| `gm` | 在当前窗口切换 Markdown 渲染与原文 |
+| `:w` | 保存，按大纲顺序连续编号并更新行内引用 |
+| `<CR>` | 跳到光标所在的 `@N`，否则跳到本行第一个有效引用；无目标时保持打开 |
 | `q` / `<Esc>` | 普通模式下保存修改并关闭；插入或可视模式下 `<Esc>` 仅退出该模式 |
 | `gs` / `gS` / `gl` | 保存命名快照 / 覆盖已有快照 / 浏览快照 |
-| `gC` | 清空当前分组在所有文件中的标记 |
+| `gC` | 清空当前分组的全部标记和笔记 |
 | `g?` | 显示 Manager 帮助 |
 
-移动整个分支时，用 `V` 选中父节点和所有后代，按 `d` 剪切，再用 `p` 或 `P` 粘贴。**请保留每行的原编号**，编辑期间 Manager 用它识别原始位置。移动行会保留 ID、路径和列号。同一编号出现多次时，第一行保留原 ID，副本获得新 ID。
+移动整个分支时，用 `V` 选中父节点和所有后代，按 `d` 剪切，再用 `p` 或 `P` 粘贴。移动行会保留 ID、路径和列号。复制定义行会创建独立标记，副本获得新 ID 和最小空闲编号。
 
 ### 保存与编号
 
-编辑期间，文本中的编号保持不变，方便使用原生撤销和重做。退出插入模式、关闭、跳转或执行快照操作时，Manager 会提交待保存的修改，**按行序从 1 到 N 连续编号**，并刷新左侧标记。只查看或直接跳转而未编辑时，会保留稀疏编号。显式执行 `:w` 即使没有修改也会连续编号，并原地刷新缓冲区。
+退出插入模式、关闭、跳转或执行快照操作时，Manager 会提交修改并保留稀疏编号。**只有 `:w` 会按大纲顺序从 1 到 N 连续编号**，同时更新引用和左侧标记，即使没有修改也会生效。可用 `u` 和 `<C-r>` 撤销和重做。
 
-保存时，第一条标记成为根节点。后续每条最多比前一条深一级，总深度不限。空行会被忽略。格式错误或编号无法识别的行会高亮提示，保存时会跳过；请在保存前修正，以免丢失对应标记。
+第一条标记是根节点，后续每条最多比前一条深一级。未知编号的 `- @N` 定义行会高亮提示并保留为文本，不会创建位置。
 
 Manager 高亮组及默认链接：`WaymarkLabel` → `Title`，`WaymarkIndex` → `Special`，`WaymarkTreeGuide` 和 `WaymarkLocation` → `Comment`，`WaymarkMissing` → `DiagnosticError`，`WaymarkInvalidLine` → `DiagnosticWarn`。
 
 ### 保存、加载与管理快照
 
-**保存（`gs`）：**按 `gs`，输入名称（例如 `review`）并确认。如果当前分组最近保存或加载过某个快照，输入框会自动预填该名称，直接按 `<CR>` 即可原位更新。快照记录当前分组的文件路径、最新位置、标签、编号、行序和层级。同名保存会覆盖已有快照。名称不能包含 `/` 或 `\`。
+**保存（`gs`）：**按 `gs`，输入名称（例如 `review`）并确认。如果当前分组最近保存或加载过某个快照，输入框会自动预填该名称，直接按 `<CR>` 即可原位更新。快照记录完整 Markdown 文档及全部标记的文件路径、最新位置、标签、编号、行序和层级。同名保存会覆盖已有快照。名称不能包含 `/` 或 `\`。
 
 **保存到已有快照（`gS`）：**按 `gS` 从快照列表中选择一个已有快照，直接将当前分组覆盖保存到该文件。
 
-**加载与管理（`gl`）：**按 `gl` 打开快照 picker（右侧实时预览快照内的标记列表）：
+**加载与管理（`gl`）：**按 `gl` 打开快照 picker（右侧实时预览标记和笔记）：
 - `<CR>`：将该快照加载到当前分组（替换当前分组，保留快照中的编号，其他分组不受影响）。
 - `<C-r>`（插入/普通模式）或 `R`（普通模式）：重命名选中的快照。
 - `<C-d>`（插入/普通模式）或 `dd`（普通模式）：删除选中的快照文件。
@@ -138,6 +148,12 @@ gutter、manager、picker 和 `<leader>zv` 通知只显示当前分组。manager
   "Michael-Zs/waymark.nvim",
   lazy = false,
   opts = {
+    manager = {
+      markdown = true,    -- 默认启用 Markdown 渲染，也适用于快照预览
+      wrap = true,        -- 长段落软换行
+      conceallevel = 2,   -- Markdown 语法隐藏级别
+      concealcursor = "", -- 光标行显示原文；设为 "n" 可在普通模式保持渲染
+    },
     keys = {
       add = "<leader>x",  -- 修改添加键
       picker = false,     -- 禁用 picker 键，需要时用 :lua require("waymark.picker").open()
@@ -186,8 +202,8 @@ gutter、manager、picker 和 `<leader>zv` 通知只显示当前分组。manager
 ## 设计
 
 - **project-local**：`vim.fs.root(0, {".git"})`，fallback `cwd`；每个 project 一个 JSON 文件
-- **持久化格式**：项目 v4 保存 `active_symbol` 和 `symbols = { q, w, e, r }`。各分组和 v2 快照按 Manager 顺序保存 `index`、`depth`、`file`、`line`、`col` 和 `label`。文件使用绝对路径，编号、行号和列号从 1 开始，根节点的 `depth = 0`，项目条目的 `id` 在排序时保持不变。
-- **迁移**：项目 v1–v3 和快照 v1 的条目均作为根节点加载，保留原编号。项目 v1/v2 的标记归入 `q`。
+- **持久化格式**：项目 v5 保存 `active_symbol` 和 `symbols = { q, w, e, r }`。每个分组及 v3 快照分开保存 `marks`（按大纲顺序记录稳定 ID、编号、层级、绝对路径、行列和标签）和 `markdown`（通过 `@N` 关联的完整文档）。编辑代码只更新位置，不改写笔记。
+- **迁移**：自动加载项目 v1–v4 和快照 v1–v2，按已有大纲生成 Markdown。项目 v4 之前和快照 v2 之前的条目作为根节点加载，保留原编号。项目 v1/v2 的标记归入 `q`。
 - **代码移动跟随**：运行时用 extmark 跟随插入/删除，保存/跳转前回写最新位置
 - **容错**：JSON 损坏、文件缺失等只影响单条 location，失效项在 picker/manager 中显示 `[missing]`，可删除
 - **依赖**：无硬依赖；picker 需要 snacks.nvim（LazyVim 自带），popup manager 用原生 floating window
@@ -220,6 +236,8 @@ store.current_snapshot()            -- 当前分组最近保存/加载的快照�
 store.save_snapshot("review")       -- 成功返回 true, path；失败返回 false, error
 store.list_snapshots()              -- 当前项目的快照名称，已排序
 store.read_snapshot("review")       -- 读取快照中的标记列表，失败返回 nil, error
+store.read_snapshot_doc("review")   -- 返回 { marks, markdown }，失败返回 nil, error
+store.markdown()                    -- 当前文档；可传入分组名读取其他分组
 store.load_snapshot("review")       -- 替换当前分组，返回 true 或 false, error
 store.rename_snapshot("old", "new") -- 重命名快照，返回 true, path 或 false, error
 store.delete_snapshot("review")     -- 删除快照，返回 true 或 false, error

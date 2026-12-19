@@ -61,19 +61,28 @@ Each project tracks the last active mark separately for each set. Adding or upda
 
 ## Manager
 
-Press `<leader>zm` or run `:lua require("waymark.ui").open()` to edit the current set in a floating buffer. Its title shows the set and mark count. The mark picker (`<leader>zp`) and snapshot previews use the same tree layout.
+Press `<leader>zm` or run `:lua require("waymark.ui").open()` to edit the current set as Markdown in a floating buffer. Its title counts marks only. The mark picker (`<leader>zp`) shows a tree; snapshot previews include the notes.
 
-```text
-1  entry point                  main.lua:10
-├─ 2  check token               auth.lua:20
-│  └─ 4  verify signature       jwt.lua:88
-└─ 3  refresh token             auth.lua:55
-5  query user                   db.lua:100
+```markdown
+# Authentication
+
+- @1   entry point
+  - @2   check **token**
+    - @4   verify signature
+  - @3   refresh token
+- @5   query user
+
+Compare @2 with @3 before changing the expiry check.
+- [ ] Test expired tokens
 ```
 
 **Row order controls navigation.** In this example, `]z` visits **1 → 2 → 4 → 3 → 5 → 1**, even with branches folded. Jump to 2 and add a new location with `<leader>zz`: it gets number 6 and appears **between 4 and 3**, at the same depth as 2.
 
-Each line contains indentation (three spaces per level), the mark number, and an editable label. Tree guides and `filename:line` are virtual text, so `A` goes straight to the end of the label. Labels may contain spaces, colons, or code, or be empty. Missing files show `[missing]`.
+Indent each level by two spaces. In `- @N   label`, keep `@N` intact and edit the label, which can include Markdown or be empty. `filename:line` is virtual text, so `A` goes straight to the end of the label. Missing files show `[missing]`.
+
+Add headings, paragraphs, quotes, lists, tasks, fenced code blocks and blank lines anywhere, even in an empty set. Standalone `@N` references in prose link to existing marks without cloning them or changing their labels. A mark remains until you remove both its definition and all references. A known `@N` at the start of a line followed by whitespace or end of line counts as a definition; `:w` restores the missing `- `.
+
+Markdown mode uses Neovim's `markdown` filetype and Tree-sitter when available. Plugins such as `render-markdown.nvim` and `markview.nvim` are optional. Without a Markdown parser, folds use indentation.
 
 ### Editing the tree
 
@@ -85,32 +94,33 @@ Each line contains indentation (three spaces per level), the mark number, and an
 | `dd`, `3dd`, `V` then `d` | Cut rows; deleting the last row leaves the manager open |
 | `p` / `P`, `yy` then `p` | Paste below / above, or duplicate a row |
 | `u` / `<C-r>` | Undo / redo edits |
-| `za` / `zc` / `zo` | Toggle / close / open a subtree on its parent row |
+| `za` / `zc` / `zo` | Toggle / close / open a fold |
 | `zM` / `zR` | Close / open all folds |
-| `:w` | Save, normalize indentation, and show consecutive numbers immediately |
-| `<CR>` | Save edits, jump to the current row's exact position, and close |
+| `gm` | Toggle rendered Markdown / raw text for this window |
+| `:w` | Save, renumber in outline order and update inline references |
+| `<CR>` | Jump to the `@N` under the cursor or the first reference on the line. With no target, stay open |
 | `q` / `<Esc>` | Save edits and close in Normal mode; `<Esc>` in Insert or Visual mode only exits that mode |
 | `gs` / `gS` / `gl` | Save a named snapshot / overwrite an existing one / browse snapshots |
-| `gC` | Clear the current set across all files |
+| `gC` | Clear all marks and notes in the current set |
 | `g?` | Show manager help |
 
-To move a branch, select the parent and its descendants with `V`, cut with `d`, then paste with `p` or `P`. **Keep the number with each row**: it identifies the original location while you edit. Moving a row preserves its ID, path, and column. If a number appears twice, the first row keeps the ID and the copy gets a new one.
+To move a branch, select the parent and its descendants with `V`, cut with `d`, then paste with `p` or `P`. Moving a row preserves its ID, path, and column. Duplicating a definition creates an independent mark with a new ID and the lowest free number.
 
 ### Saving and numbering
 
-Numbers stay in the text during editing so native undo and redo work. Leaving Insert mode, closing, jumping, or starting a snapshot action commits pending edits and **renumbers marks from 1 to N in row order**, updating gutter signs. Simply viewing or jumping without editing preserves sparse numbers. Explicit `:w` always renumbers, even without edits, and refreshes the buffer in place.
+Leaving Insert mode, closing, jumping or starting a snapshot action saves pending edits, preserving sparse numbers. **Only `:w` renumbers from 1 to N** in outline order, even without edits. It updates references and gutter signs together. Use `u` and `<C-r>` to undo and redo.
 
-On save, the first mark becomes a root. Each subsequent mark can be at most one level deeper than the preceding mark, with no fixed limit on total depth. Blank lines are ignored. Malformed lines and unknown numbers are highlighted and skipped; fix them before saving to keep those marks.
+The first mark is a root. Each subsequent mark can be at most one level deeper than the preceding mark. Unknown `- @N` definitions are highlighted and saved as text; they do not create locations.
 
 Manager highlights (default links): `WaymarkLabel` → `Title`, `WaymarkIndex` → `Special`, `WaymarkTreeGuide` and `WaymarkLocation` → `Comment`, `WaymarkMissing` → `DiagnosticError`, `WaymarkInvalidLine` → `DiagnosticWarn`.
 
 ### Save, load, and manage snapshots
 
-**Save (`gs`):** press `gs`, enter a name such as `review`, and confirm. If the current set was recently saved to or loaded from a snapshot, its name is pre-filled so pressing `<CR>` updates it in place. The snapshot captures the current set's file paths, latest positions, labels, numbers, row order, and depth. Saving with an existing name overwrites that snapshot. Names cannot contain `/` or `\`.
+**Save (`gs`):** press `gs`, enter a name such as `review`, and confirm. If the current set was recently saved to or loaded from a snapshot, its name is pre-filled so pressing `<CR>` updates it in place. The snapshot captures the full Markdown document and all marks, including their latest positions, labels, numbers, order and depth. Saving with an existing name overwrites that snapshot. Names cannot contain `/` or `\`.
 
 **Save to existing (`gS`):** press `gS` to choose an existing snapshot from the picker and overwrite it with the current set.
 
-**Load and manage (`gl`):** press `gl` to open the snapshot picker (with a live preview of each snapshot's marks):
+**Load and manage (`gl`):** press `gl` to open the snapshot picker with a live preview of each snapshot's marks and notes:
 - `<CR>`: load the selected snapshot into the current set (replaces the current set, preserves saved numbers, and leaves other sets intact).
 - `<C-r>` (Insert/Normal) or `R` (Normal): rename the selected snapshot.
 - `<C-d>` (Insert/Normal) or `dd` (Normal): delete the selected snapshot file.
@@ -138,6 +148,12 @@ Override global keymaps through the `keys` table in `setup()`. Unspecified keys 
   "Michael-Zs/waymark.nvim",
   lazy = false,
   opts = {
+    manager = {
+      markdown = true,    -- start in Markdown mode, including snapshot previews
+      wrap = true,        -- soft-wrap long notes
+      conceallevel = 2,   -- conceal Markdown syntax
+      concealcursor = "", -- show source on the cursor line; "n" keeps it rendered in Normal mode
+    },
     keys = {
       add = "<leader>x",  -- change the add key
       picker = false,     -- disable the picker key; open it via :lua require("waymark.picker").open()
@@ -186,8 +202,8 @@ These paths are currently fixed; there is no storage-directory option. Snapshots
 ## Design
 
 - **Project-local**: root is `vim.fs.root(0, {".git"})` with `cwd` fallback; one JSON file per project
-- **Persistence format**: project v4 stores `active_symbol` and `symbols = { q, w, e, r }`. Each set and v2 snapshot records `index`, `depth`, `file`, `line`, `col` and `label` in manager order. Paths are absolute; numbers, lines, and columns start at 1. Roots have `depth = 0`. Project entries keep a stable `id` across reordering.
-- **Migration**: project v1–v3 and snapshot v1 entries load as roots with their original numbers. Project v1/v2 marks go into `q`.
+- **Persistence format**: project v5 stores `active_symbol` and `symbols = { q, w, e, r }`. Each set and v3 snapshot stores `marks` (ordered locations with stable IDs, numbers, depths, absolute paths, lines, columns and labels) separately from `markdown` (the entire document linked by `@N`). Code edits update positions without rewriting notes.
+- **Migration**: projects v1–v4 and snapshots v1–v2 load automatically, generating Markdown from the outline. Projects before v4 and snapshots before v2 load as numbered roots; v1/v2 project marks go into `q`.
 - **Follows code movement**: extmarks track insertions/deletions at runtime, and the latest positions are written back before save/jump
 - **Fault tolerant**: corrupted JSON, missing files, etc. only affect a single location; invalid entries show `[missing]` in the picker/manager and can be deleted
 - **Dependencies**: none required; the picker needs snacks.nvim (bundled with LazyVim), the popup manager uses a native floating window
@@ -220,6 +236,8 @@ store.current_snapshot()            -- last saved/loaded snapshot name for the a
 store.save_snapshot("review")       -- returns true, path on success; false, error on failure
 store.list_snapshots()              -- sorted snapshot names for this project
 store.read_snapshot("review")       -- returns sanitized locations from snapshot, or nil, error
+store.read_snapshot_doc("review")   -- { marks, markdown } or nil, error
+store.markdown()                    -- current document; pass a set name to read another
 store.load_snapshot("review")       -- replaces the current set; returns true or false, error
 store.rename_snapshot("old", "new") -- renames a snapshot; returns true, path or false, error
 store.delete_snapshot("review")     -- deletes a snapshot; returns true or false, error

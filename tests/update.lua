@@ -85,7 +85,7 @@ test("cross-file replacement removes old extmarks, tracks new edits, and persist
   store.save()
   eq(loc.line, 13)
   local path = vim.fn.stdpath("data") .. "/waymark/" .. vim.fn.sha256(store.project_root()):sub(1, 16) .. ".json"
-  local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).symbols.q
+  local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).symbols.q.marks
   eq({ saved[1].id, saved[1].file, saved[1].line, saved[1].col }, { id, target, 13, 7 })
   vim.api.nvim_set_current_buf(old_ext.buf)
   press(" !")
@@ -134,7 +134,7 @@ test("number keys create and persist slots 1-9 from an empty list", function()
     eq(vim.api.nvim_win_get_cursor(0), { n + 10, 4 })
   end
   local path = vim.fn.stdpath("data") .. "/waymark/" .. vim.fn.sha256(store.project_root()):sub(1, 16) .. ".json"
-  local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).symbols.q
+  local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).symbols.q.marks
   eq(#saved, 9)
   for n, loc in ipairs(saved) do
     eq({ loc.id, loc.file, loc.line, loc.col }, { store.list()[n].id, source, n + 10, 5 })
@@ -282,10 +282,10 @@ test("the manager displays actual numbers and reorders, deletes, and jumps to th
   ui.open()
   local rendered = vim.api.nvim_buf_get_lines(0, 0, -1, false)
   eq(#rendered, 2)
-  eq(rendered[1]:match("^%s*(%d+)"), "2")
-  eq(rendered[2]:match("^%s*(%d+)"), "5")
+  eq(rendered[1]:match("^%- @(%d+)"), "2")
+  eq(rendered[2]:match("^%- @(%d+)"), "5")
   press("ggddp")
-  eq(vim.api.nvim_get_current_line():match("^%s*(%d+)"), "2")
+  eq(vim.api.nvim_get_current_line():match("^%- @(%d+)"), "2")
   eq(vim.api.nvim_win_get_cursor(0)[1], 2)
   press("ddggP")
   eq(store.get_index(2).id, second)
@@ -293,11 +293,11 @@ test("the manager displays actual numbers and reorders, deletes, and jumps to th
   eq(vim.api.nvim_win_get_cursor(0)[1], 1)
   press("dd")
   eq(ui.is_open(), true)
-  eq(vim.api.nvim_get_current_line():match("^%s*(%d+)"), "5")
+  eq(vim.api.nvim_get_current_line():match("^%- @(%d+)"), "5")
   press("<CR>")
   eq(ui.is_open(), false)
   eq(store.get_index(2), nil)
-  eq(store.get_index(1).id, fifth)
+  eq(store.get_index(5).id, fifth)
   eq(vim.api.nvim_win_get_cursor(0), { 5, 0 })
 end)
 
@@ -319,7 +319,7 @@ test("manager :w fills numbering gaps, preserves entries and cursor, and persist
   for i, loc in ipairs(before) do
     loc.index = i
     eq(store.get_index(i), loc)
-    eq(rendered[i]:match("^%s*(%d+)"), tostring(i))
+    eq(rendered[i]:match("^%- @(%d+)"), tostring(i))
   end
   eq(store.get_index(5), nil)
   vim.cmd.write()
@@ -327,7 +327,7 @@ test("manager :w fills numbering gaps, preserves entries and cursor, and persist
   eq(vim.api.nvim_win_get_cursor(win)[1], 2)
 
   local path = vim.fn.stdpath("data") .. "/waymark/" .. vim.fn.sha256(store.project_root()):sub(1, 16) .. ".json"
-  local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).symbols.q
+  local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n")).symbols.q.marks
   local expected = vim.deepcopy(before)
   for _, loc in ipairs(expected) do
     loc.ext = nil
@@ -369,7 +369,7 @@ test("a single sparse entry compacts to 1 and an empty list can be compacted saf
   vim.cmd.write()
   eq(#store.list(), 1)
   eq(store.get_index(1).id, id)
-  eq(vim.api.nvim_get_current_line():match("^%s*(%d+)"), "1")
+  eq(vim.api.nvim_get_current_line():match("^%- @(%d+)"), "1")
   press("ddq")
   eq(store.compact(), false)
   eq(store.list(), {})
@@ -399,11 +399,11 @@ test("legacy saved data migrates numbers in the original order and preserves IDs
   vim.api.nvim_win_set_cursor(0, { 8, 0 })
   press("V 5")
   local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
-  eq(saved.version, 4)
+  eq(saved.version, 5)
   eq(saved.active_symbol, "q")
-  eq(#saved.symbols.q, 3)
-  eq(saved.symbols.q[3].index, 5)
-  eq(saved.symbols.q[1].id, "legacy_first")
+  eq(#saved.symbols.q.marks, 3)
+  eq(saved.symbols.q.marks[3].index, 5)
+  eq(saved.symbols.q.marks[1].id, "legacy_first")
 end)
 
 test("invalid numbers do not create entries", function()

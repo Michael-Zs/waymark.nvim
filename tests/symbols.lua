@@ -276,8 +276,8 @@ test("manager gC clears and persists the current set across files, preserving ot
   assert(#vim.api.nvim_buf_get_extmark_by_id(other_buf, ns, sign, {}) > 0)
   local path = vim.fn.stdpath("data") .. "/waymark/" .. vim.fn.sha256(store.project_root()):sub(1, 16) .. ".json"
   local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
-  eq(#saved.symbols.q, 0)
-  eq(saved.symbols.w[1].label, "w renamed")
+  eq(#saved.symbols.q.marks, 0)
+  eq(saved.symbols.w.marks[1].label, "w renamed")
   store.init()
   eq(#store.list(), 0)
   eq(store.clear(), 0)
@@ -358,8 +358,8 @@ test("targeted add and navigation leave the active set unchanged", function()
   local path = vim.fn.stdpath("data") .. "/waymark/" .. vim.fn.sha256(store.project_root()):sub(1, 16) .. ".json"
   local saved = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   eq(saved.active_symbol, "q")
-  eq(#saved.symbols.q, 0)
-  eq(#saved.symbols.r, 2)
+  eq(#saved.symbols.q.marks, 0)
+  eq(#saved.symbols.r.marks, 2)
 end)
 
 test("current and targeted navigation notify the set symbol and mark number", function()
@@ -560,13 +560,13 @@ test("snapshots support default-name save, overwrite existing (gS), and picker p
   vim.ui.input = orig_input
 end)
 
-test("real picker and snapshot preview show the same tree and labels before paths", function()
+test("real picker shows tree guides and snapshot preview shows Markdown with locations", function()
   store.clear()
   store.set_index(5, file, 2, 1, "parent")
   store.set_index(2, file, 4, 1, "child")
   press(" zm2G>>q")
   assert(store.save_snapshot("outline"))
-  wm.goto_index(1)
+  wm.goto_index(5)
   local picker = require("waymark.picker").open()
   flush()
   local item = picker.opts.items[2]
@@ -579,11 +579,12 @@ test("real picker and snapshot preview show the same tree and labels before path
   local snapshots = require("waymark.picker").snapshots()
   flush()
   local buf = snapshots.preview.win.buf
-  eq(vim.api.nvim_buf_get_lines(buf, 1, 2, false), { item.text })
+  local line = "  - @2   child  source.txt:4"
+  eq(vim.api.nvim_buf_get_lines(buf, 1, 2, false), { line })
   local found = false
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })) do
-    if mark[2] == 1 and mark[4].hl_group == "WaymarkLabel" then
-      eq(item.text:sub(mark[3] + 1, mark[4].end_col), "child")
+    if mark[2] == 1 and mark[4].hl_group == "WaymarkIndex" then
+      eq(line:sub(mark[3] + 1, mark[4].end_col), "@2")
       found = true
     end
   end
