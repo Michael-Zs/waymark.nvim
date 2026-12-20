@@ -68,8 +68,10 @@ local function decorate(view)
     vim.wo[win].winbar = winbar_text(#view.marks)
   end
   guides = view_util.decorate(buf, hl_ns, tree_ns, view, {
+    win = win,
     tree_enabled = tree_enabled,
     empty_hint = "No waymarks — <leader>zz: add, q: close",
+    wrap_hint = true,
   })
 end
 
@@ -159,6 +161,7 @@ end
 
 local function clear_state()
   vim.api.nvim_clear_autocmds({ group = augroup })
+  view_util.detach(buf)
   win = nil
   buf = nil
   current = nil

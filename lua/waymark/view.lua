@@ -7,6 +7,118 @@ local indent = md.indent
 
 local M = {}
 
+local provider_ns = vim.api.nvim_create_namespace("waymark-view-provider")
+local active = {}
+local provider_installed = false
+
+local function draw_guide(buf, tree_ns, row, guide, editing_row)
+  if row == editing_row then
+    return
+  end
+  local opts = { priority = 200 }
+  if guide.finish > 0 then
+    opts.end_col, opts.conceal = guide.finish, ""
+  end
+  if guide.prefix ~= "" then
+    opts.virt_text = { { guide.prefix, "WaymarkTreeGuide" } }
+    opts.virt_text_pos = "inline"
+  end
+  vim.api.nvim_buf_set_extmark(buf, tree_ns, row - 1, 0, opts)
+end
+
+local function draw_guides(buf, tree_ns, guides, editing_row)
+  vim.api.nvim_buf_clear_namespace(buf, tree_ns, 0, -1)
+  for row, guide in pairs(guides) do
+    draw_guide(buf, tree_ns, row, guide, editing_row)
+  end
+end
+
+-- Remove external overlay bullets (e.g. render-markdown.nvim) inside the
+-- concealed prefix of Waymark definition rows so they do not overwrite @N digits.
+local function strip_conflicting_overlays(buf, state, skip_row)
+  local defs = state.view and state.view.defs
+  if not defs then
+    return
+  end
+  local own = { [state.hl_ns] = true, [state.tree_ns] = true, [provider_ns] = true }
+  for _, ns in pairs(vim.api.nvim_get_namespaces()) do
+    if not own[ns] then
+      for row, guide in pairs(state.guides) do
+        if defs[row] and row ~= skip_row and guide.finish > 0 then
+          local marks = vim.api.nvim_buf_get_extmarks(
+            buf,
+            ns,
+            { row - 1, 0 },
+            { row - 1, guide.finish - 1 },
+            { details = true }
+          )
+          for _, mark in ipairs(marks) do
+            if mark[4] and mark[4].virt_text_pos == "overlay" then
+              pcall(vim.api.nvim_buf_del_extmark, buf, ns, mark[1])
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function cursor_unconcealed_row(win)
+  if win ~= vim.api.nvim_get_current_win() then
+    return nil
+  end
+  local cc = vim.wo[win].concealcursor or ""
+  local m = vim.api.nvim_get_mode().mode:sub(1, 1)
+  local key = (m == "v" or m == "V" or m == "\22") and "v"
+    or (m == "i" or m == "R") and "i"
+    or (m == "c" and "c" or "n")
+  if not cc:find(key, 1, true) then
+    return vim.api.nvim_win_get_cursor(win)[1]
+  end
+  return nil
+end
+
+local function ensure_provider()
+  if provider_installed then
+    return
+  end
+  provider_installed = true
+  vim.api.nvim_set_decoration_provider(provider_ns, {
+    on_win = function(_, win, buf)
+      local state = active[buf]
+      if not state or not state.tree_enabled then
+        return false
+      end
+      if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_win_is_valid(win) then
+        active[buf] = nil
+        return false
+      end
+      if vim.wo[win].conceallevel < 2 then
+        if not state.guides_hidden then
+          vim.api.nvim_buf_clear_namespace(buf, state.tree_ns, 0, -1)
+          state.guides_hidden = true
+          state.rendered_skip_row = nil
+        end
+        return false
+      end
+      local skip_row = state.editing_row or cursor_unconcealed_row(win)
+      if state.guides_hidden or state.rendered_skip_row ~= skip_row then
+        draw_guides(buf, state.tree_ns, state.guides, skip_row)
+        state.guides_hidden = false
+        state.rendered_skip_row = skip_row
+      end
+      strip_conflicting_overlays(buf, state, skip_row)
+      return false
+    end,
+  })
+end
+
+function M.detach(buf)
+  if buf then
+    active[buf] = nil
+  end
+end
+
 -- Only definition rows participate in the tree. Prose can reference marks
 -- without introducing branches or consuming a definition's position.
 function M.tree_guides(view)
@@ -40,21 +152,6 @@ function M.tree_guides(view)
   return result
 end
 
-local function draw_guide(buf, tree_ns, row, guide, editing_row)
-  if row == editing_row then
-    return
-  end
-  local opts = { priority = 200 }
-  if guide.finish > 0 then
-    opts.end_col, opts.conceal = guide.finish, ""
-  end
-  if guide.prefix ~= "" then
-    opts.virt_text = { { guide.prefix, "WaymarkTreeGuide" } }
-    opts.virt_text_pos = "inline"
-  end
-  vim.api.nvim_buf_set_extmark(buf, tree_ns, row - 1, 0, opts)
-end
-
 function M.foldexpr()
   local row = vim.v.lnum
   if vim.fn.getline(row):match("^%s*$") then
@@ -82,7 +179,7 @@ end
 ---@param hl_ns integer
 ---@param tree_ns integer
 ---@param view table
----@param opts? { tree_enabled?: boolean, editing_row?: integer, empty_hint?: string }
+---@param opts? { win?: integer, tree_enabled?: boolean, editing_row?: integer, empty_hint?: string, wrap_hint?: boolean }
 ---@return table guides
 function M.decorate(buf, hl_ns, tree_ns, view, opts)
   opts = opts or {}
@@ -90,8 +187,29 @@ function M.decorate(buf, hl_ns, tree_ns, view, opts)
   vim.api.nvim_buf_clear_namespace(buf, hl_ns, 0, -1)
   vim.api.nvim_buf_clear_namespace(buf, tree_ns, 0, -1)
   local guides = opts.tree_enabled and M.tree_guides(view) or {}
-  for row, guide in pairs(guides) do
-    draw_guide(buf, tree_ns, row, guide, opts.editing_row)
+  local win = opts.win
+  local concealed = not (win and vim.api.nvim_win_is_valid(win) and vim.wo[win].conceallevel < 2)
+  local state = {
+    hl_ns = hl_ns,
+    tree_ns = tree_ns,
+    view = view,
+    guides = guides,
+    tree_enabled = opts.tree_enabled == true,
+    editing_row = opts.editing_row,
+    guides_hidden = false,
+    rendered_skip_row = nil,
+  }
+  active[buf] = state
+  ensure_provider()
+  if opts.tree_enabled then
+    if concealed then
+      local skip_row = opts.editing_row or (win and vim.api.nvim_win_is_valid(win) and cursor_unconcealed_row(win))
+      draw_guides(buf, tree_ns, guides, skip_row)
+      state.rendered_skip_row = skip_row
+      strip_conflicting_overlays(buf, state, skip_row)
+    else
+      state.guides_hidden = true
+    end
   end
   for i, line in ipairs(lines) do
     local refs = view.row_refs[i]
@@ -122,7 +240,11 @@ function M.decorate(buf, hl_ns, tree_ns, view, opts)
           { end_col = #line, hl_group = "WaymarkLabel", priority = 90 }
         )
       end
-      vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, { virt_text_pos = "eol", virt_text = chunks })
+      if opts.wrap_hint then
+        vim.api.nvim_buf_set_extmark(buf, hl_ns, row, #line, { virt_text_pos = "inline", virt_text = chunks })
+      else
+        vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, { virt_text_pos = "eol", virt_text = chunks })
+      end
     elseif opts.empty_hint and #locs == 0 and #lines == 1 and line == "" then
       vim.api.nvim_buf_set_extmark(buf, hl_ns, 0, 0, {
         virt_text = { { opts.empty_hint, "Comment" } },

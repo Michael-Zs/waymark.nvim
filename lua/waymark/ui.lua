@@ -33,12 +33,15 @@ local function win_config(width, height)
   local screen_lines = vim.o.lines
   width = math.max(1, math.min(width or math.max(72, math.floor(columns * 0.78)), columns - 4))
   height = math.max(1, math.min(height or math.max(18, math.floor(screen_lines * 0.72)), screen_lines - 4))
+  local footer = width >= 84
+      and " <CR>: jump  >>/<</dd/p/u: edit  za: fold  gm: md  :w: save  gs/gl: snap  g?: help "
+    or " <CR>: jump  za: fold  gm: md  :w: save  gs/gl: snap  g?: help "
   return {
     relative = "editor",
     border = "rounded",
     title = title(#store.list()),
     title_pos = "center",
-    footer = " <CR>: jump  >>/<</dd/p/u: edit  za: fold  gm: md  :w: save  gs/gl: snap  g?: help ",
+    footer = footer,
     footer_pos = "center",
     width = width,
     height = height,
@@ -60,6 +63,7 @@ local function decorate(view)
     vim.api.nvim_win_set_config(win, { title = title(#view.marks), title_pos = "center" })
   end
   guides = view_util.decorate(buf, hl_ns, tree_ns, view, {
+    win = win,
     tree_enabled = tree_enabled,
     editing_row = editing_row,
     empty_hint = "No waymarks — gl: load snapshot, q: close",
@@ -312,6 +316,7 @@ function M.close()
     vim.api.nvim_win_close(win, true)
   end
   win = nil
+  view_util.detach(buf)
   if buf and vim.api.nvim_buf_is_valid(buf) then
     vim.api.nvim_buf_delete(buf, { force = true })
   end
@@ -444,6 +449,7 @@ function M.open()
       vim.schedule(function()
         if buf == ev.buf and win and not vim.api.nvim_win_is_valid(win) then
           close_help()
+          view_util.detach(buf)
           win = nil
           buf = nil
           prev_win = nil

@@ -372,4 +372,56 @@ ui.open()
 eq(vim.bo.filetype, "markdown")
 eq(guide(2), nil)
 press("q")
+
+-- Compatibility with external Markdown renderers (overlay bullets, conceallevel=0, anti-conceal).
+wm.setup()
+store.clear()
+store.set_index(1, file, 1, 1, "root")
+store.set_index(2, file, 2, 1, "child")
+store.replace_state(store.list(), "- @1   root\n  - @2   child\n- plain bullet")
+ui.open()
+local ui_buf = api.nvim_get_current_buf()
+local ui_win = api.nvim_get_current_win()
+local ext_ns = api.nvim_create_namespace("mock-render-markdown")
+local tree_ns = api.nvim_get_namespaces()["waymark-tree"]
+api.nvim_buf_set_extmark(ui_buf, ext_ns, 0, 0, {
+  end_col = 2,
+  virt_text = { { "●", "Special" } },
+  virt_text_pos = "overlay",
+})
+api.nvim_buf_set_extmark(ui_buf, ext_ns, 1, 2, {
+  end_col = 4,
+  virt_text = { { "○", "Special" } },
+  virt_text_pos = "overlay",
+})
+api.nvim_buf_set_extmark(ui_buf, ext_ns, 2, 0, {
+  end_col = 2,
+  virt_text = { { "●", "Special" } },
+  virt_text_pos = "overlay",
+})
+vim.cmd("redraw!")
+local remaining = api.nvim_buf_get_extmarks(ui_buf, ext_ns, 0, -1, { details = true })
+eq(#remaining, 1)
+eq(remaining[1][2], 2)
+
+vim.wo[ui_win].conceallevel = 0
+vim.cmd("redraw!")
+eq(#api.nvim_buf_get_extmarks(ui_buf, tree_ns, 0, -1, {}), 0)
+vim.wo[ui_win].conceallevel = 2
+vim.cmd("redraw!")
+eq(#api.nvim_buf_get_extmarks(ui_buf, tree_ns, 0, -1, {}), 2)
+
+vim.wo[ui_win].concealcursor = ""
+api.nvim_win_set_cursor(ui_win, { 2, 0 })
+vim.cmd("redraw!")
+local marks_on_row2 = api.nvim_buf_get_extmarks(ui_buf, tree_ns, 0, -1, {})
+eq(#marks_on_row2, 1)
+eq(marks_on_row2[1][2], 0)
+api.nvim_win_set_cursor(ui_win, { 3, 0 })
+vim.cmd("redraw!")
+eq(#api.nvim_buf_get_extmarks(ui_buf, tree_ns, 0, -1, {}), 2)
+
+local win_cfg = api.nvim_win_get_config(ui_win)
+assert(vim.fn.strdisplaywidth(win_cfg.footer[1][1]) <= win_cfg.width)
+press("q")
 print("MANAGER MARKDOWN: OK")
